@@ -113,7 +113,7 @@ impl Editor {
                 i.zoom_delta(),
             )
         });
-        let hover = resp.hovered() && !self.dialog();
+        let hover = resp.hovered() && !self.dialog() && !Popup::is_any_open(&c);
         let mid = r.center();
         let transforming = self.transform.is_some();
         let poly = self.mode == Tool::Mark(Kind::Poly);
@@ -340,6 +340,7 @@ impl Editor {
                         l,
                         origin,
                         zoom,
+                        self.shade,
                         self.drag.is_some(),
                         self.transform.as_ref(),
                     )
@@ -360,7 +361,7 @@ impl Editor {
                         zoom,
                         l.id == self.h.doc.active && pin.is_none(),
                         false,
-                        focus.is_some(),
+                        focus.map(|_| self.shade),
                     )
                 }
                 if let Some(id) = hovered.filter(|id| Some(*id) != pin)
@@ -374,7 +375,7 @@ impl Editor {
                         zoom,
                         false,
                         true,
-                        focus.is_some(),
+                        focus.map(|_| self.shade),
                     )
                 }
                 if let Some(id) = pin
@@ -388,7 +389,7 @@ impl Editor {
                         zoom,
                         true,
                         hovered == pin,
-                        false,
+                        None,
                     )
                 }
             }

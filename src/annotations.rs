@@ -371,7 +371,7 @@ impl Editor {
             } else {
                 self.ann
                     .cache
-                    .draw(p, &self.art, &l, origin, zoom, false, false, false)
+                    .draw(p, &self.art, &l, origin, zoom, false, false, None)
             }
         }
         if let Some(d) = &self.ann.draft
@@ -416,7 +416,7 @@ impl Cache {
         zoom: f32,
         active: bool,
         hover: bool,
-        muted: bool,
+        muted: Option<crate::shade::Shade>,
     ) {
         if l.mark == Mark::Stroke {
             return stroke_layer(p, l, origin, zoom, active, hover, muted);
@@ -492,7 +492,7 @@ impl Cache {
             v.tex.id(),
             r,
             rect(0., 0., 1., 1.),
-            if muted { W.gamma_multiply(0.27) } else { W },
+            muted.map_or(W, |s| W.gamma_multiply(1. - s.strength as f32 / 100.)),
         );
         if hover {
             p.rect_stroke(

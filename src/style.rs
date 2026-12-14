@@ -46,9 +46,18 @@ pub fn init(ctx: &Context) {
     ctx.set_fonts(defs);
     let mut v = Visuals::light();
     v.override_text_color = Some(INK);
-    v.selection.bg_fill = ACC;
+    v.selection.bg_fill = Color32::from_rgb(218, 212, 255);
     v.selection.stroke.color = W;
-    v.widgets.active.bg_fill = ACC;
+    v.widgets.active.bg_fill = TINT;
+    v.widgets.active.weak_bg_fill = TINT;
+    v.widgets.inactive.weak_bg_fill = HOVER;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(230, 227, 250);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(191, 184, 238));
+    v.widgets.active.bg_stroke = Stroke::new(1.4_f32, ACC);
+    v.widgets.inactive.corner_radius = 8.into();
+    v.widgets.hovered.corner_radius = 8.into();
+    v.widgets.active.corner_radius = 8.into();
+    v.widgets.open.corner_radius = 8.into();
     v.widgets.hovered.bg_fill = TINT;
     v.widgets.inactive.bg_fill = HOVER;
     v.window_corner_radius = 14.into();
@@ -56,7 +65,13 @@ pub fn init(ctx: &Context) {
     v.extreme_bg_color = W;
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
-        s.animation_time = 0.08;
+        s.animation_time = 0.12;
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(16.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(15.));
+        s.text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(14.));
         s.interaction.tooltip_delay = 0.36;
         s.spacing.button_padding = vec2(12., 6.);
         s.spacing.scroll = style::ScrollStyle::thin();
@@ -160,6 +175,10 @@ impl Icons {
             ("up", "M6 15L12 9L18 15"),
             ("down", "M6 9L12 15L18 9"),
             ("right", "M9 6L15 12L9 18"),
+            (
+                "keyboard",
+                "M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5Z M5 9H7 M9 9H11 M13 9H15 M17 9H19 M5 12H7 M9 12H11 M13 12H15 M17 12H19 M7 15H17",
+            ),
             ("cross", "M6 6L18 18 M6 18L18 6"),
             ("check", "M5 12L10 17L19 7"),
             (

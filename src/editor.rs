@@ -33,6 +33,7 @@ pub struct Drag {
 pub struct Editor {
     pub ann: crate::annotations::Annotations,
     pub transform: Option<crate::transform::Transform>,
+    pub shade: crate::shade::Shade,
     pub selection: crate::selection::Selection,
     pub h: History,
     pub art: Art,
@@ -130,6 +131,11 @@ impl Editor {
         let mut s = Self {
             ann: Default::default(),
             transform: None,
+            shade: if cfg!(test) {
+                Default::default()
+            } else {
+                crate::shade::Shade::load(&path_root().join("shade.json"))
+            },
             selection: Default::default(),
             h,
             art: p.art,
@@ -571,10 +577,8 @@ impl Editor {
         ret["dirty"] = json!(self.h.dirty());
         ret["active"] = json!(self.h.doc.active);
         ret["pinned"] = json!(self.picked());
-        ret["shade"] = json!(
-            self.focused_id()
-                .map(|_| crate::selection::SHADE_PERCENT as f64 / 100.)
-        );
+        ret["shade"] = json!(self.focused_id().map(|_| self.shade.strength as f64 / 100.));
+        ret["shade_lightness"] = json!(self.shade.lightness as f64 / 100.);
         ret["row_visible"] = json!(self.selection.row.is_some());
         ret["path"] = json!(self.source);
         ret["count"] = json!(self.h.doc.layers.len());

@@ -3,12 +3,7 @@ use egui::*;
 use layerink::model::{Doc, Layer, Line, P};
 use std::sync::{Arc, Weak};
 
-pub const SHADE_PERCENT: u8 = 75;
-const SHADE_ALPHA: u8 = ((SHADE_PERCENT as u16 * 255 + 50) / 100) as u8;
-fn grey(alpha: u8) -> Color32 {
-    let channel = ((alpha as u16 * 128 + 127) / 255) as u8;
-    Color32::from_rgba_premultiplied(channel, channel, channel, alpha)
-}
+use crate::shade::Shade;
 
 /// Short clicks on a stroke pick it. A real drag remains a drawing gesture.
 pub struct PendingPick {
@@ -191,7 +186,7 @@ pub fn build_mask(l: &Layer) -> Option<(Rect, ColorImage)> {
     let px = mask
         .data()
         .iter()
-        .map(|v| grey(((255 - *v as u16) * SHADE_ALPHA as u16 / 255) as u8))
+        .map(|v| Color32::from_white_alpha(255 - *v))
         .collect();
     Some((bounds, ColorImage::new([w as usize, h as usize], px)))
 }
@@ -202,9 +197,13 @@ impl Selection {
         l: &Layer,
         origin: P,
         zoom: f32,
+        shade: Shade,
         dragging: bool,
         tx: Option<&crate::transform::Transform>,
     ) {
+        if shade.strength == 0 {
+            return;
+        }
         // Only rebuild on a geometry change, never on zoom, pan or pointer motion.
         let dirty = self.cache.as_ref().is_none_or(|m| {
             m.id != l.id
@@ -226,7 +225,7 @@ impl Selection {
             });
         }
         let clip = p.clip_rect();
-        let grey = grey(SHADE_ALPHA);
+        let grey = shade.tint();
         let Some((b, tex)) = self.cache.as_ref().and_then(|m| m.cutout.as_ref()) else {
             p.rect_filled(clip, 0, grey);
             return;
@@ -263,10 +262,10 @@ impl Selection {
             Rect::from_min_max(core.right_top(), pos2(outer.right(), core.bottom())),
         ] {
             if rect.is_positive() {
-                m.add_rect_with_uv(rect, pad, W)
+                m.add_rect_with_uv(rect, pad, grey)
             }
         }
-        m.add_rect_with_uv(core, rect(0., 0., 1., 1.), W);
+        m.add_rect_with_uv(core, rect(0., 0., 1., 1.), grey);
         if let Some(t) = tx {
             for v in &mut m.vertices {
                 v.pos = t.map_screen(v.pos, origin, zoom)
@@ -283,15 +282,12 @@ pub fn stroke_layer(
     zoom: f32,
     active: bool,
     hover: bool,
-    muted: bool,
+    shade: Option<Shade>,
 ) {
     let width = (l.width * zoom).max(1.);
     let mut col = color(l.color);
-    if muted {
-        let mix = |v: u8| {
-            ((v as u16 * (255 - SHADE_ALPHA as u16) + 128 * SHADE_ALPHA as u16 + 127) / 255) as u8
-        };
-        col = Color32::from_rgb(mix(col.r()), mix(col.g()), mix(col.b()));
+    if let Some(shade) = shade {
+        col = shade.mix(col);
     }
     for line in l.lines.iter() {
         let points: Vec<_> = line

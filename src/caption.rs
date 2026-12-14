@@ -214,61 +214,176 @@ impl Editor {
         self.annotation_done(id, old);
     }
     pub fn text_dialog(&mut self, c: &Context) {
+        use crate::dialogs::*;
         let Some(t) = &mut self.ann.text else { return };
-        let commit = c.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let mut ok = false;
+        let menu = Popup::is_any_open(c);
+        let commit = !menu && c.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let mut cancel = false;
-        Modal::new(Id::new("type_caption")).show(c, |ui| {
-            ui.set_width(384.);
-            ui.horizontal(|ui| {
-                ui.heading(if t.id.is_some() {
+        let mut ok = false;
+        modal("type_caption", self.shade).show(c, |ui| {
+            let editing = t.id.is_some();
+            cancel = head(
+                ui,
+                &self.icons,
+                &mut self.shade,
+                484.,
+                "type",
+                if editing {
                     "编辑文字"
                 } else {
                     "添加文字"
-                });
-                ui.add_space(44.);
-                ui.color_edit_button_srgb(&mut t.rgb);
-                ui.add(
-                    DragValue::new(&mut t.size)
-                        .speed(1.)
-                        .range(4.0..=512.)
-                        .suffix(" px"),
-                );
-                ui.toggle_value(&mut t.bold, RichText::new("加粗").strong());
-            });
-            ui.add_space(10.);
-            let r = ui.add(
-                TextEdit::multiline(&mut t.body)
-                    .hint_text("输入文字，按 Enter 换行")
-                    .desired_rows(4)
-                    .font(FontId::proportional(18.))
-                    .desired_width(f32::INFINITY)
-                    .char_limit(512),
+                },
             );
+            let toolbar = row(ui, 38.);
+            let x = toolbar.left();
+            let y = toolbar.top();
+            label(ui.painter(), x, y + 19., "字号", 16., INK);
+            let size_box = rect(x + 48., y, 177., 38.);
+            bg(ui.painter(), size_box, Color32::from_rgb(246, 247, 251), 10);
+            let mut delta = 0.;
+            for (i, icon) in ["minus", "plus"].into_iter().enumerate() {
+                let rx = if i == 0 {
+                    size_box.left() + 2.
+                } else {
+                    size_box.right() - 36.
+                };
+                if self
+                    .icons
+                    .button(
+                        ui,
+                        rect(rx, y + 2., 34., 34.),
+                        icon,
+                        if i == 0 {
+                            "减小字号"
+                        } else {
+                            "增大字号"
+                        },
+                        false,
+                    )
+                    .clicked()
+                {
+                    delta = if i == 0 { -1. } else { 1. }
+                }
+            }
+            t.size = (t.size + delta).clamp(4., 512.);
+            let s = rect(size_box.left() + 40., y + 3., 97., 32.);
+            let mut number = region(ui, s);
+            let style = number.style_mut();
+            style.drag_value_text_style = TextStyle::Monospace;
+            style
+                .text_styles
+                .insert(TextStyle::Monospace, FontId::monospace(16.));
+            style.visuals.widgets.inactive.weak_bg_fill = W;
+            style.visuals.widgets.inactive.corner_radius = 7.into();
+            style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+            style.visuals.override_text_color = Some(INK);
+            number
+                .put(
+                    s,
+                    DragValue::new(&mut t.size)
+                        .range(4.0..=512.)
+                        .speed(1.)
+                        .suffix(" px")
+                        .max_decimals(1),
+                )
+                .on_hover_text("单击输入字号，或左右拖动调整");
+            let bold = rect(x + 239., y, 81., 38.);
+            if action(
+                ui,
+                "type-bold",
+                bold,
+                if t.bold { "已加粗" } else { "加粗" },
+                if t.bold { Tone::Primary } else { Tone::Quiet },
+                true,
+            )
+            .clicked()
+            {
+                t.bold ^= true
+            }
+            label(
+                ui.painter(),
+                toolbar.right() - 115.,
+                y + 19.,
+                "颜色",
+                16.,
+                INK,
+            );
+            if let Some(rgb) = crate::picker::button(
+                ui,
+                rect(toolbar.right() - 68., y, 68., 38.),
+                "text-color",
+                t.rgb,
+            ) {
+                t.rgb = rgb
+            }
+            ui.add_space(17.);
+            let area = row(ui, 164.);
+            let body = area.shrink2(vec2(15., 13.));
+            let mut inner = region(ui, body);
+            let response = ScrollArea::vertical()
+                .id_salt("caption-scroll")
+                .max_height(body.height())
+                .auto_shrink([false, false])
+                .show(&mut inner, |ui| {
+                    ui.add(
+                        TextEdit::multiline(&mut t.body)
+                            .id(Id::new("caption-input"))
+                            .hint_text("输入文字，按 Enter 换行")
+                            .frame(false)
+                            .margin(Margin::ZERO)
+                            .font(FontId::proportional(19.))
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .min_size(vec2(0., body.height()))
+                            .char_limit(512),
+                    )
+                })
+                .inner;
             if t.first {
-                r.request_focus();
+                response.request_focus();
                 t.first = false
             }
-            if !t.warning.is_empty() {
-                ui.colored_label(Color32::DARK_RED, &t.warning);
+            if response.changed() {
+                t.warning.clear()
             }
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Ctrl + Enter 确定").color(SUB));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ok = ui
-                        .add_enabled(
-                            !t.body.trim().is_empty(),
-                            Button::new(RichText::new("  确定  ").color(W)).fill(ACC),
-                        )
-                        .clicked();
-                    cancel = ui.button("  取消  ").clicked();
-                });
-            });
+            outline(ui, area, response.has_focus(), !t.warning.is_empty());
+            ui.add_space(9.);
+            let line = row(ui, 21.);
+            if !t.warning.is_empty() {
+                label(
+                    ui.painter(),
+                    line.left(),
+                    line.center().y,
+                    &t.warning,
+                    14.,
+                    DANGER,
+                )
+            }
+            txt(
+                ui.painter(),
+                line.right_center(),
+                &format!("{} / 512", t.body.chars().count()),
+                14.,
+                MUTED,
+                Align2::RIGHT_CENTER,
+            );
+            let r = footer(ui);
+            label(
+                ui.painter(),
+                r.left(),
+                r.center().y,
+                "Ctrl + Enter 确定",
+                14.,
+                MUTED,
+            );
+            let valid = !t.body.trim().is_empty();
+            let (apply, back) = buttons(ui, r, if editing { "确定" } else { "添加文字" }, valid);
+            ok = valid && (apply || commit);
+            cancel |= back;
         });
-        if cancel || c.input(|i| i.key_pressed(Key::Escape)) {
+        if cancel || (!menu && c.input(|i| i.key_pressed(Key::Escape))) {
             self.ann.text = None
-        } else if ok || commit {
+        } else if ok {
             self.apply_text()
         }
     }

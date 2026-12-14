@@ -396,7 +396,8 @@ fn grey_75_percent_preserves_visible_gaps_and_previews_touching_caps() {
     let (_, mut e) = setup();
     attach_path(&mut e, 2, "M40 40 L210 40 L210 210 L40 210 Z");
     let (_, image) = selection::build_mask(e.h.doc.get(2).unwrap()).unwrap();
-    assert_eq!(image[(0, 0)].a(), 191);
+    assert_eq!(image[(0, 0)], Color32::WHITE);
+    assert_eq!(e.shade.tint().a(), 191);
     assert_eq!(image[(image.width() / 2, image.height() / 2)].a(), 0);
     attach_path(&mut e, 2, "M40 40 L210 40 L210 210 L40 210 L40 40.1");
     let original = svg(&e.art, &e.h.doc);
@@ -1216,4 +1217,219 @@ fn right_click_search_results_and_non_layer_rows() {
     assert!(e.h.doc.get(id).is_err());
     assert_eq!(e.h.doc.active, 1);
     assert_eq!(e.filter, "仅此一层");
+}
+
+fn settle(c: &Context, e: &mut Editor) {
+    for _ in 0..4 {
+        frame(c, e, vec![])
+    }
+}
+fn widget(c: &Context, id: impl std::hash::Hash) -> Rect {
+    c.read_response(Id::new(id)).expect("visible widget").rect
+}
+fn tap(c: &Context, e: &mut Editor, id: impl std::hash::Hash) {
+    let at = widget(c, id).center();
+    click(c, e, at.x, at.y);
+    settle(c, e);
+}
+
+#[test]
+fn rename_replaces_selection_rejects_empty_and_avoids_noop() {
+    let (c, mut e) = setup();
+    key(&c, &mut e, Key::F2);
+    settle(&c, &mut e);
+    key(&c, &mut e, Key::Enter);
+    assert!(e.rename.is_none() && !e.h.dirty());
+    key(&c, &mut e, Key::F2);
+    settle(&c, &mut e);
+    frame(&c, &mut e, vec![Event::Text("  ".into())]);
+    key(&c, &mut e, Key::Enter);
+    assert!(e.rename.is_some() && !e.h.dirty());
+    tap(&c, &mut e, "dialog-cancel");
+    key(&c, &mut e, Key::F2);
+    settle(&c, &mut e);
+    frame(&c, &mut e, vec![Event::Text(" 新名称 ".into())]);
+    key(&c, &mut e, Key::Enter);
+    assert_eq!(e.h.doc.selected().unwrap().name, "新名称");
+    assert_eq!(e.h.rev, 2);
+}
+
+#[test]
+fn group_dropdown_escape_only_closes_the_top_level() {
+    let (c, mut e) = setup();
+    e.h.doc.edit(2).unwrap().group = "已有分组".into();
+    e.edit_name(1);
+    settle(&c, &mut e);
+    let at = widget(&c, "group-field").right_center() + vec2(21., 0.);
+    click(&c, &mut e, at.x, at.y);
+    settle(&c, &mut e);
+    assert!(Popup::is_any_open(&c));
+    key(&c, &mut e, Key::Escape);
+    assert!(!Popup::is_any_open(&c) && e.rename.is_some());
+    click(&c, &mut e, at.x, at.y);
+    settle(&c, &mut e);
+    tap(&c, &mut e, ("choose-group", "已有分组"));
+    assert!(!Popup::is_any_open(&c) && e.rename.is_some());
+    tap(&c, &mut e, "dialog-apply");
+    assert_eq!(e.h.doc.get(1).unwrap().group, "已有分组");
+    e.edit_name(1);
+    settle(&c, &mut e);
+    key(&c, &mut e, Key::Escape);
+    assert!(e.rename.is_none());
+}
+#[test]
+fn text_picker_cancel_and_hex_entry_then_commit_once() {
+    let (c, mut e) = setup();
+    e.begin_text(pos2(20., 20.), None);
+    settle(&c, &mut e);
+    frame(&c, &mut e, vec![Event::Text("Ink".into())]);
+    tap(&c, &mut e, "text-color");
+    assert!(Popup::is_any_open(&c));
+    key(&c, &mut e, Key::Escape);
+    assert!(e.ann.text.is_some() && !Popup::is_any_open(&c));
+    tap(&c, &mut e, "text-color");
+    tap(&c, &mut e, "picker-hex");
+    shortcut(&c, &mut e, Key::A, false);
+    frame(&c, &mut e, vec![Event::Text("zzz".into())]);
+    tap(&c, &mut e, "apply-color");
+    assert!(Popup::is_any_open(&c));
+    tap(&c, &mut e, "picker-hex");
+    shortcut(&c, &mut e, Key::A, false);
+    frame(&c, &mut e, vec![Event::Text("#3412AB".into())]);
+    tap(&c, &mut e, "apply-color");
+    assert!(e.ann.text.is_some() && !Popup::is_any_open(&c) && !e.h.dirty());
+    shortcut(&c, &mut e, Key::Enter, false);
+    assert!(e.ann.text.is_none());
+    assert_eq!(e.h.rev, 2);
+    assert_eq!(e.h.doc.selected().unwrap().color, 0x3412ab);
+}
+#[test]
+fn save_prompt_cancel_and_shortcut_tabs_preserve_document() {
+    let (c, mut e) = setup();
+    e.help = true;
+    settle(&c, &mut e);
+    tap(&c, &mut e, ("help-tab", 2usize));
+    assert_eq!(
+        c.data_mut(|d| d.get_temp::<usize>(Id::new("help-category"))),
+        Some(2)
+    );
+    key(&c, &mut e, Key::Escape);
+    assert!(!e.help);
+    e.pending = Some(Pending::Quit);
+    settle(&c, &mut e);
+    key(&c, &mut e, Key::Escape);
+    assert!(!e.closing && !e.dialog());
+    e.pending = Some(Pending::Open("not-a-project".into()));
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(!e.closing && !e.dialog() && !e.h.dirty());
+}
+
+#[test]
+fn shade_sliders_preview_without_history_and_reset() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M40 40 H180 V180 H40 Z");
+    let before = svg(&e.art, &e.h.doc);
+    e.pin(1, true);
+    settle(&c, &mut e);
+    tap(&c, &mut e, "shade-options");
+    let strength = widget(&c, "shade-strength");
+    let grey = widget(&c, "shade-lightness");
+    transform_drag(&c, &mut e, strength.center(), strength.left_center());
+    assert_eq!(e.shade.strength, 0);
+    assert_eq!(e.shade.tint(), Color32::TRANSPARENT);
+    assert_eq!(e.shade.mix(Color32::RED), Color32::RED);
+    click(&c, &mut e, strength.right(), strength.center().y);
+    click(&c, &mut e, grey.left(), grey.center().y);
+    assert_eq!(e.shade.tint(), Color32::BLACK);
+    click(&c, &mut e, grey.right(), grey.center().y);
+    assert_eq!(e.shade.mix(Color32::RED), Color32::WHITE);
+    assert_eq!(
+        e.agent_action(&json!({"action":"status"})).unwrap()["shade"],
+        1.
+    );
+    key(&c, &mut e, Key::Escape);
+    assert_eq!(e.focused_id(), Some(1));
+    assert!(!Popup::is_any_open(&c));
+    e.unpin();
+    e.pin(1, true);
+    settle(&c, &mut e);
+    assert_eq!(e.shade.strength, 100);
+    tap(&c, &mut e, "shade-options");
+    tap(&c, &mut e, "shade-reset");
+    assert_eq!(e.shade, shade::Shade::default());
+    key(&c, &mut e, Key::Escape);
+    e.start_transform();
+    settle(&c, &mut e);
+    tap(&c, &mut e, "shade-options");
+    key(&c, &mut e, Key::Escape);
+    assert!(e.transform.is_some() && !Popup::is_any_open(&c));
+    assert_eq!(svg(&e.art, &e.h.doc), before);
+    assert_eq!(e.h.rev, 1);
+    assert!(!e.h.dirty());
+}
+#[test]
+fn shade_preferences_roundtrip_invalid_falls_back() {
+    let path = std::env::temp_dir().join(format!("layerink-shade-{}.json", std::process::id()));
+    let wanted = shade::Shade {
+        strength: 23,
+        lightness: 80,
+        dim: 33,
+    };
+    wanted.save(&path).unwrap();
+    assert_eq!(shade::Shade::load(&path), wanted);
+    for bad in ["", r#"{"strength":101,"lightness":33,"dim":42}"#] {
+        fs::write(&path, bad).unwrap();
+        assert_eq!(shade::Shade::load(&path), shade::Shade::default());
+    }
+    fs::remove_file(path).unwrap();
+}
+#[test]
+fn compact_window_keeps_shade_control_and_text_dialog_in_view() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M50 50 L100 100");
+    e.pin(1, true);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024., 640.));
+    for id in ["shade-options", "caption-input", "dialog-apply"] {
+        if id == "caption-input" {
+            e.begin_text(pos2(15., 20.), None);
+        }
+        for _ in 0..4 {
+            let _ = c.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |cx| {
+                    e.ui_main(cx);
+                    e.dialogs(cx)
+                },
+            );
+        }
+        assert!(screen.contains_rect(widget(&c, id)));
+    }
+}
+#[test]
+fn dim_background_is_shared_but_independent_of_focus_and_history() {
+    let (c, mut e) = setup();
+    e.edit_name(1);
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dim-options");
+    let r = widget(&c, "dim-strength");
+    transform_drag(&c, &mut e, r.center(), r.left_center());
+    assert_eq!(e.shade.backdrop().a(), 0);
+    assert_eq!(e.shade.strength, 75);
+    key(&c, &mut e, Key::Escape);
+    assert!(e.rename.is_some() && !Popup::is_any_open(&c));
+    tap(&c, &mut e, "dialog-cancel");
+    e.pending = Some(Pending::Quit);
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dim-options");
+    assert_eq!(e.shade.dim, 0);
+    tap(&c, &mut e, "dim-reset");
+    assert_eq!(e.shade.dim, 38);
+    key(&c, &mut e, Key::Escape);
+    assert!(e.pending.is_some() && !e.closing);
+    key(&c, &mut e, Key::Escape);
+    assert!(!e.dialog() && !e.closing && !e.h.dirty());
 }

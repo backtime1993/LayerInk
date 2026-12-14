@@ -5,9 +5,12 @@ use annotations::Kind;
 mod canvas;
 #[cfg(test)]
 mod check;
+mod dialogs;
 mod editor;
 mod outline;
+mod picker;
 mod selection;
+mod shade;
 mod style;
 mod transform;
 mod ui;
@@ -21,6 +24,9 @@ use std::{
 };
 impl Editor {
     fn keys(&mut self, c: &Context) {
+        if Popup::is_any_open(c) {
+            return;
+        }
         if self.transform.is_some() {
             self.transform_keys(c);
             return;
@@ -32,7 +38,6 @@ impl Editor {
         if self.dialog()
             || self.drag.is_some()
             || self.selection.pending.is_some()
-            || Popup::is_any_open(c)
             || c.wants_keyboard_input()
         {
             return;
@@ -133,134 +138,6 @@ impl Editor {
             }
         }
     }
-    fn dialogs(&mut self, c: &Context) {
-        if self.ann.text.is_some() {
-            self.text_dialog(c);
-            return;
-        }
-        if self.help {
-            let response = Modal::new(Id::new("shortcuts")).show(c, |ui| {
-                ui.set_width(416.);
-                ui.heading("画拆分");
-                ui.add_space(10.);
-                for (key, desc) in [
-                    ("R / O / L / A", "矩形、椭圆、直线、箭头，Shift 约束"),
-                    ("P / M / T", "铅笔、马克笔、文字，双击可改文字"),
-                    ("折线", "逐点单击，双击或 Enter 完成，Esc 取消"),
-                    ("Tab", "切换矩形与椭圆、直线与箭头、两种滤镜"),
-                    ("Ctrl + T", "自由变换，框内双击确认，Esc 取消"),
-                    ("N", "新分件，靠近起点出现圆环时松手闭合"),
-                    ("B  /  E", "修线或橡皮，只改选中图层"),
-                    ("V  /  单击彩线", "定位并聚焦部件，Shift 点击切换重叠线"),
-                    ("G  /  Esc", "切换 75% 灰色遮罩，或解除聚焦"),
-                    ("双击图层", "放大到部件，按 F 查看全图"),
-                    ("滚轮  /  空格拖动", "缩放或平移画布，按 1 回到实际像素"),
-                    ("S  /  Tab", "独显当前层或在选层时隐藏彩线"),
-                    ("F2  /  Delete", "更改名称和分组，或删除图层（也可右键）"),
-                    ("[   ]", "调整笔宽或橡皮直径"),
-                    ("Ctrl + Z  /  Y", "撤销或重做，变换时只调整本轮操作"),
-                    ("Ctrl + S  /  E", "保存可编辑工程或导出可见画面"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [135., 27.],
-                            Label::new(RichText::new(key).color(crate::style::ACC)),
-                        );
-                        ui.label(desc);
-                    });
-                }
-                ui.add_space(10.);
-                ui.label("将 SVG 工程或 PNG、JPEG、WebP 原画拖入窗口即可打开。");
-                ui.add_space(10.);
-                if ui.button("知道了").clicked() {
-                    self.help = false
-                }
-            });
-            if response.should_close() {
-                self.help = false
-            }
-        }
-        if let Some((id, mut name, mut group, focus)) = self.rename.take() {
-            let mut ok = false;
-            let mut cancel = false;
-            Modal::new(Id::new("rename")).show(c, |ui| {
-                ui.set_width(330.);
-                ui.heading("编辑部件");
-                ui.add_space(10.);
-                ui.label("名称");
-                let r = ui.add(
-                    TextEdit::singleline(&mut name)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(64),
-                );
-                if focus {
-                    r.request_focus()
-                }
-                ui.label("分组");
-                ui.add(
-                    TextEdit::singleline(&mut group)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(64),
-                );
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    ok = ui.button("确定").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                    cancel =
-                        ui.button("取消").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
-                });
-            });
-            if ok && !name.trim().is_empty() && !group.trim().is_empty() {
-                let prev = self.h.doc.clone();
-                if let Some(i) = self.h.doc.index(id) {
-                    let mut l = self.h.doc.layers.remove(i);
-                    l.name = name.trim().into();
-                    let pos = if group.trim() != l.group {
-                        l.group = group.trim().into();
-                        self.h
-                            .doc
-                            .layers
-                            .iter()
-                            .position(|a| a.group == l.group)
-                            .unwrap_or(0)
-                    } else {
-                        i
-                    };
-                    self.h.doc.layers.insert(pos, l);
-                    self.changed(prev);
-                    self.filter.clear();
-                    self.select(id)
-                }
-            } else if !cancel {
-                self.rename = Some((id, name, group, false))
-            }
-        }
-        if self.pending.is_some() {
-            let mut choice = 0;
-            Modal::new(Id::new("dirty")).show(c, |ui| {
-                ui.heading("保存当前改动？");
-                ui.add_space(8.);
-                ui.label("继续前可以保存当前彩线工程。");
-                ui.add_space(14.);
-                ui.horizontal(|ui| {
-                    if ui.button("保存并继续").clicked() {
-                        choice = 1
-                    }
-                    if ui.button("放弃改动").clicked() {
-                        choice = 2
-                    }
-                    if ui.button("取消").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        choice = 3
-                    }
-                });
-            });
-            if choice > 0 {
-                let p = self.pending.take().unwrap();
-                if choice == 2 || choice == 1 && self.save_ui(false) {
-                    self.execute(p, c)
-                }
-            }
-        }
-    }
 }
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -273,6 +150,10 @@ impl eframe::App for Editor {
             self.first = false
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            if self.rename.is_some() || self.help || self.pending.is_some() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                return;
+            }
             if self.ann.text.is_some() || self.ann.draft.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.note("请先完成标注或按 Esc 取消");

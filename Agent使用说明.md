@@ -26,7 +26,7 @@ print(s.paths(n))
 s.undo()
 ```
 
-可调用 s.redo()、s.refresh()。用 s.pick(id) 选中并定位对应行，保留画布缩放和位置。s.focus(id) 还会放大到部件。s.unpin() 解除聚焦。三者都不写文件或新增撤销记录。下一帧用 s.refresh() 读取 pinned（当前聚焦层编号）、shade（灰色遮罩不透明度，开启时为 0.75）及 row_visible（选中行是否已滚入视野）。s.save() 将当前窗口的内容保存到其已绑定的原生工程，包含用户未保存的修改。原画和外部 SVG 请先另存为。检查保存后的路径、dirty 和需要修改的层，也可通过 ink.inspect(path, id) 从磁盘重新读回。
+可调用 s.redo()、s.refresh()。用 s.pick(id) 选中并定位对应行，保留画布缩放和位置。s.focus(id) 还会放大到部件。s.unpin() 解除聚焦。三者都不写文件或新增撤销记录。下一帧用 s.refresh() 读取 pinned（当前聚焦层编号）、shade（遮罩强度，默认 0.75，未聚焦时为 null）、shade_lightness（灰色明暗，默认 0.5，0 为黑色、1 为白色）及 row_visible（选中行是否已滚入视野）。s.save() 将当前窗口的内容保存到其已绑定的原生工程，包含用户未保存的修改。原画和外部 SVG 请先另存为。检查保存后的路径、dirty 和需要修改的层，也可通过 ink.inspect(path, id) 从磁盘重新读回。
 
 ## 离线新作
 
