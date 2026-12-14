@@ -829,3 +829,304 @@ fn tab_pairing_and_double_click_finish() {
     assert_eq!(e.h.doc.selected().unwrap().lines[0].points.len(), 2);
     assert_eq!(e.h.rev, 2);
 }
+
+fn shortcut(c: &Context, e: &mut Editor, key: Key, shift: bool) {
+    let modifiers = Modifiers {
+        ctrl: true,
+        command: true,
+        shift,
+        ..Default::default()
+    };
+    for pressed in [true, false] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 920.))),
+            modifiers,
+            events: vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = c.run(input, |ctx| {
+            e.keys(ctx);
+            e.ui_main(ctx);
+            e.dialogs(ctx)
+        });
+    }
+}
+
+#[test]
+fn transform_active_undo_rotation_only_then_continue_and_commit() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M65 75 H165 V155 H65 Z");
+    let initial = svg(&e.art, &e.h.doc);
+    let original = e.h.doc.get(1).unwrap().lines.clone();
+    shortcut(&c, &mut e, Key::T, false);
+    let mid = canvas_point(&e, pos2(115., 115.));
+    let step = vec2(13., 9.) * e.zoom;
+    transform_drag(&c, &mut e, mid, mid + step);
+    let moved = e.transform.as_ref().unwrap().pose;
+    assert!((moved.offset - vec2(13., 9.)).length() < 0.01);
+    let corner = canvas_point(&e, pos2(165., 155.)) + step;
+    let zoom = e.zoom;
+    transform_drag(&c, &mut e, corner, corner + vec2(20., 16.) * zoom);
+    let scaled = e.transform.as_ref().unwrap().pose;
+    assert!((scaled.scale - Vec2::splat(1.2)).length() < 0.01);
+    let expanded = e.transform.as_ref().unwrap().preview.bounds();
+    let center = canvas_point(&e, expanded.center());
+    let from = canvas_point(&e, expanded.right_top()) + vec2(14., -12.);
+    let v = from - center;
+    let to = center + vec2(-v.y, v.x);
+    transform_drag(&c, &mut e, from, to);
+    let rotated = e.transform.as_ref().unwrap().pose;
+    assert!((rotated.angle.to_degrees() - 90.).abs() < 0.01);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, scaled);
+    assert_eq!(e.transform.as_ref().unwrap().preview.bounds(), expanded);
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        &e.h.doc.get(1).unwrap().lines
+    ));
+    assert!(!e.h.dirty());
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, rotated);
+    click(&c, &mut e, 992., 28.);
+    assert_eq!(e.transform.as_ref().unwrap().pose, scaled);
+    click(&c, &mut e, 1030., 28.);
+    assert_eq!(e.transform.as_ref().unwrap().pose, rotated);
+    shortcut(&c, &mut e, Key::Z, false);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, moved);
+    shortcut(&c, &mut e, Key::Z, true);
+    assert_eq!(e.transform.as_ref().unwrap().pose, scaled);
+    key(&c, &mut e, Key::ArrowRight);
+    let adjusted = e.transform.as_ref().unwrap().pose;
+    assert_eq!(adjusted.offset, scaled.offset + Vec2::RIGHT);
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(
+        e.transform.as_ref().unwrap().pose,
+        adjusted,
+        "branching after undo discards stale redo"
+    );
+    let destination = e.transform.as_ref().unwrap().preview.bounds();
+    let p = canvas_point(&e, destination.center());
+    click(&c, &mut e, p.x, p.y);
+    assert!(e.transform.is_some());
+    click(&c, &mut e, p.x, p.y);
+    assert!(e.transform.is_none());
+    assert_eq!(e.h.rev, 2);
+    assert!(
+        e.h.doc
+            .get(1)
+            .unwrap()
+            .bounds()
+            .center()
+            .distance(destination.center())
+            < 0.01
+    );
+    shortcut(&c, &mut e, Key::Z, false);
+    assert!(svg(&e.art, &e.h.doc) == initial);
+}
+
+#[test]
+fn transform_history_isolated_from_document_and_numeric_drag_is_one_step() {
+    let (c, mut e) = setup();
+    e.switch(Tool::Mark(Kind::Arrow));
+    transform_drag(&c, &mut e, pos2(417., 350.), pos2(695., 460.));
+    let before = svg(&e.art, &e.h.doc);
+    let rev = e.h.rev;
+    e.start_transform();
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.h.rev, rev);
+    assert!(e.transform.is_some());
+    let a = pos2(175., 82.);
+    frame(&c, &mut e, vec![Event::PointerMoved(a)]);
+    frame(&c, &mut e, vec![press(a, true)]);
+    for offset in [15., 30., 50.] {
+        frame(&c, &mut e, vec![Event::PointerMoved(a + vec2(offset, 0.))]);
+    }
+    frame(&c, &mut e, vec![press(a + vec2(50., 0.), false)]);
+    let changed = e.transform.as_ref().unwrap().pose;
+    assert!(changed.scale.x > 1.);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, Default::default());
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, changed);
+    click(&c, &mut e, 941., 82.);
+    assert_eq!(e.transform.as_ref().unwrap().pose, Default::default());
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, changed);
+    key(&c, &mut e, Key::Escape);
+    assert!(e.transform.is_none());
+    assert_eq!(e.h.rev, rev);
+    assert!(svg(&e.art, &e.h.doc) == before);
+}
+
+#[test]
+fn corner_cursor_is_clockwise_and_handles_keep_scaling() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M60 68 H173 V160 H60 Z");
+    e.start_transform();
+    frame(&c, &mut e, vec![]);
+    for (q, d) in [
+        (pos2(60., 68.), vec2(-1., -1.)),
+        (pos2(173., 68.), vec2(1., -1.)),
+        (pos2(173., 160.), vec2(1., 1.)),
+        (pos2(60., 160.), vec2(-1., 1.)),
+    ] {
+        let corner = canvas_point(&e, q);
+        for (delta, expected) in [
+            (
+                0.,
+                if d.x * d.y > 0. {
+                    CursorIcon::ResizeNwSe
+                } else {
+                    CursorIcon::ResizeNeSw
+                },
+            ),
+            (13., CursorIcon::None),
+            (48., CursorIcon::Default),
+        ] {
+            let p = corner + d * delta;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 920.))),
+                events: vec![Event::PointerMoved(p)],
+                ..Default::default()
+            };
+            let out = c.run(raw, |ctx| e.ui_main(ctx));
+            assert_eq!(out.platform_output.cursor_icon, expected, "{p:?}");
+            if expected == CursorIcon::None {
+                assert!(out.shapes.iter().any(|s|matches!(&s.shape,Shape::Path(q) if q.points.len()==33 && q.points[0].distance(p)<11. && q.points[32].x>p.x+7.)));
+            }
+        }
+    }
+}
+
+#[test]
+fn panels_keep_normal_color_through_drawing_and_transform() {
+    let (c, mut e) = setup();
+    let run = |e: &mut Editor| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 920.))),
+            ..Default::default()
+        };
+        let out = c.run(input, |cx| e.ui_main(cx));
+        for p in [pos2(640., 15.), pos2(1122., 120.), pos2(600., 901.)] {
+            assert!(
+                out.shapes.iter().any(
+                    |s| matches!(&s.shape,Shape::Rect(r) if r.rect.contains(p)&&r.fill==style::BG)
+                ),
+                "panel at {p:?} was dimmed during {:?}",
+                e.mode
+            );
+        }
+    };
+    let n = e.h.doc.layers.len();
+    let a = canvas_point(&e, pos2(40., 60.));
+    let b = canvas_point(&e, pos2(120., 134.));
+    for k in [
+        Kind::Box,
+        Kind::Oval,
+        Kind::Arrow,
+        Kind::Line,
+        Kind::Poly,
+        Kind::Pencil,
+        Kind::Marker,
+        Kind::Mosaic,
+        Kind::Blur,
+    ] {
+        e.switch(Tool::Mark(k));
+        frame(&c, &mut e, vec![Event::PointerMoved(a)]);
+        frame(&c, &mut e, vec![press(a, true)]);
+        frame(&c, &mut e, vec![Event::PointerMoved(b)]);
+        assert!(e.ann.draft.is_some());
+        run(&mut e);
+        key(&c, &mut e, Key::Escape);
+        frame(&c, &mut e, vec![press(b, false)]);
+        assert!(e.ann.draft.is_none());
+        assert_eq!(e.h.doc.layers.len(), n);
+    }
+    attach_path(&mut e, 1, "M45 80 H120 V150 Z");
+    e.start_transform();
+    run(&mut e);
+    click(&c, &mut e, 1126., 207.);
+    assert!(e.h.doc.get(1).unwrap().visible);
+}
+
+#[test]
+fn undo_while_mouse_is_down_and_manual_entry_preserve_prior_step() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M55 50 H180 V160 H55 Z");
+    e.start_transform();
+    key(&c, &mut e, Key::ArrowDown);
+    let moved = e.transform.as_ref().unwrap().pose;
+    let a = canvas_point(&e, pos2(100., 110.));
+    let b = a + vec2(30., 40.);
+    frame(&c, &mut e, vec![Event::PointerMoved(a)]);
+    frame(&c, &mut e, vec![press(a, true)]);
+    frame(&c, &mut e, vec![Event::PointerMoved(b)]);
+    assert_ne!(e.transform.as_ref().unwrap().pose, moved);
+    shortcut(&c, &mut e, Key::Z, false);
+    frame(&c, &mut e, vec![press(b, false)]);
+    assert_eq!(e.transform.as_ref().unwrap().pose, moved);
+    click(&c, &mut e, 423., 82.);
+    frame(&c, &mut e, vec![]);
+    frame(&c, &mut e, vec![Event::Text("37".into())]);
+    key(&c, &mut e, Key::Enter);
+    assert!((e.transform.as_ref().unwrap().pose.angle.to_degrees() - 37.).abs() < 0.01);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.transform.as_ref().unwrap().pose, moved);
+    assert_eq!(e.h.rev, 1);
+}
+
+#[test]
+fn undo_number_then_place_again_and_delete_middle_arrow() {
+    let (c, mut e) = setup();
+    e.switch(Tool::Mark(Kind::Number));
+    e.ann.next = 7;
+    click(&c, &mut e, 421., 355.);
+    click(&c, &mut e, 506., 355.);
+    assert_eq!(e.ann.next, 9);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.ann.next, 8);
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(e.ann.next, 9);
+    shortcut(&c, &mut e, Key::Z, false);
+    click(&c, &mut e, 585., 355.);
+    assert_eq!(
+        e.h.doc.selected().unwrap().mark,
+        layerink::markup::Mark::Number(8)
+    );
+    e.switch(Tool::Mark(Kind::Arrow));
+    let mut ids = vec![];
+    for y in [350., 400., 450.] {
+        transform_drag(&c, &mut e, pos2(420., y), pos2(505., y));
+        ids.push(e.h.doc.active);
+    }
+    e.select(ids[1]);
+    e.delete();
+    transform_drag(&c, &mut e, pos2(420., 500.), pos2(505., 500.));
+    assert_ne!(
+        e.h.doc.get(ids[2]).unwrap().name,
+        e.h.doc.selected().unwrap().name
+    );
+}
+
+#[test]
+fn quick_clicks_in_different_places_do_not_confirm_transform() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M45 55 H195 V180 H45 Z");
+    e.start_transform();
+    click(&c, &mut e, 453., 430.);
+    click(&c, &mut e, 511., 466.);
+    assert!(e.transform.is_some());
+    assert!(!e.h.dirty());
+    let p = pos2(512., 466.);
+    frame(&c, &mut e, vec![Event::PointerMoved(p), press(p, true)]);
+    frame(&c, &mut e, vec![press(p + vec2(1., 1.), false)]);
+    assert!(e.transform.is_none());
+    assert!(!e.h.dirty());
+}

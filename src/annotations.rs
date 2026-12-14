@@ -61,6 +61,8 @@ pub struct Annotations {
     pub strength: u8,
     pub text: Option<Caption>,
     pub next: u32,
+    // A mark ID is stable across undo/redo, unlike the document revision.
+    pub numbers: std::collections::VecDeque<(u64, u32)>,
     pub draft: Option<Draft>,
     pub cache: Cache,
 }
@@ -81,6 +83,7 @@ impl Default for Annotations {
             strength: 14,
             text: None,
             next: 1,
+            numbers: Default::default(),
             draft: None,
             cache: Cache::default(),
         }
@@ -242,13 +245,16 @@ impl Editor {
         let id = self.h.doc.add("标注", &l.name, l.color, l.width);
         l.id = id;
         if !matches!(l.mark, Mark::Number(_)) {
+            let prefix = format!("{} ", l.name);
             let index = old
                 .layers
                 .iter()
-                .filter(|a| a.group == "标注" && a.name.starts_with(&l.name))
-                .count()
+                .filter(|a| a.group == "标注")
+                .filter_map(|a| a.name.strip_prefix(&prefix)?.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0) as u64
                 + 1;
-            l.name = format!("{} {}", l.name, index)
+            l.name = format!("{prefix}{index}")
         }
         *self.h.doc.edit(id).unwrap() = l;
         self.annotation_done(id, old)
@@ -281,6 +287,10 @@ impl Editor {
                         layer.mark = Mark::Number(n);
                         layer.lines = Arc::new(lines);
                         self.insert_mark(layer);
+                        self.ann.numbers.push_back((self.h.mark, n));
+                        if self.ann.numbers.len() > 128 {
+                            self.ann.numbers.pop_front();
+                        }
                         self.ann.next = (n + 1).min(9999)
                     }
                     Err(err) => self.note(err.to_string()),

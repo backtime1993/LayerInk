@@ -310,7 +310,17 @@ impl Editor {
         if self.drag.is_some() {
             return;
         }
+        let before = self.h.mark;
         if self.h.step(redo) {
+            let number_step = if redo { self.h.mark } else { before };
+            if let Some(&(_, n)) = self
+                .ann
+                .numbers
+                .iter()
+                .find(|(mark, _)| *mark == number_step)
+            {
+                self.ann.next = if redo { (n + 1).min(9999) } else { n };
+            }
             self.solo = None;
             self.select(self.h.doc.active);
             self.note(if redo { "已重做" } else { "已撤销" })

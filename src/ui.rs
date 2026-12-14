@@ -34,6 +34,34 @@ impl Editor {
         }
         self.mode = mode;
     }
+    fn history_buttons(&mut self, ui: &mut Ui, right: f32) {
+        for (i, icon) in ["undo", "redo"].iter().enumerate() {
+            let redo = i == 1;
+            let tip = match (self.transform.is_some(), redo) {
+                (true, false) => "撤销本轮变换  Ctrl+Z",
+                (true, true) => "重做本轮变换  Ctrl+Y",
+                (false, false) => "撤销  Ctrl+Z",
+                (false, true) => "重做  Ctrl+Y",
+            };
+            if self
+                .icons
+                .button(
+                    ui,
+                    rect(right - 465. + 38. * i as f32, 11., 34., 34.),
+                    icon,
+                    tip,
+                    false,
+                )
+                .clicked()
+            {
+                if let Some(t) = &mut self.transform {
+                    t.step(redo)
+                } else {
+                    self.undo(redo)
+                }
+            }
+        }
+    }
     fn header(&mut self, ui: &mut Ui, area: Rect) {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
@@ -71,8 +99,6 @@ impl Editor {
         }
         let mut trigger = None;
         for (i, (key, tip)) in [
-            ("undo", "撤销  Ctrl+Z"),
-            ("redo", "重做  Ctrl+Y"),
             ("folder", "打开工程或导入原画  Ctrl+O"),
             ("save", "保存  Ctrl+S"),
             ("saveas", "另存为  Ctrl+Shift+S"),
@@ -82,13 +108,7 @@ impl Editor {
         {
             if self
                 .icons
-                .button(
-                    ui,
-                    ic(i as f32 + if i >= 2 { 0.5 } else { 0. }),
-                    key,
-                    tip,
-                    false,
-                )
+                .button(ui, ic(i as f32 + 2.5), key, tip, false)
                 .clicked()
             {
                 trigger = Some(i)
@@ -96,13 +116,11 @@ impl Editor {
         }
         divider(&p, x - 382., 17., 22.);
         match trigger {
-            Some(0) => self.undo(false),
-            Some(1) => self.undo(true),
-            Some(2) => self.open_dialog(&ctx),
-            Some(3) => {
+            Some(0) => self.open_dialog(&ctx),
+            Some(1) => {
                 self.save_ui(false);
             }
-            Some(4) => {
+            Some(2) => {
                 self.save_ui(true);
             }
             _ => {}
@@ -1096,28 +1114,27 @@ impl Editor {
             if self.dialog() {
                 ui.disable()
             }
-            if self.transform.is_some() {
-                bg(ui.painter(), r, W, 0);
-                ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+            let transforming = self.transform.is_some();
+            let drawing=self.ann.draft.is_some() || self.drag.is_some() || self.selection.pending.is_some();
+            ui.scope_builder(UiBuilder::new().max_rect(r),|ui|{
+                if transforming || drawing{
+                    // Block stray clicks without changing the appearance of the surrounding panels.
+                    let opacity=ui.opacity();
                     ui.disable();
-                    ui.set_opacity(0.83);
-                    self.header(ui, rect(0., 0., w, 57.));
-                    self.layer_list(ui, rect(x, 57., side, h - 57.));
-                    self.status(ui, rect(0., h - 39., x, 39.));
-                });
-                self.transform_bar(ui, rect(0., 57., x, 51.));
-            } else {
-                ui.scope_builder(UiBuilder::new().max_rect(r),|ui|{
-                    if self.ann.draft.is_some(){ui.disable()}
-                    self.header(ui, rect(0., 0., w, 57.));
-                    self.layer_list(ui, rect(x, 57., side, h - 57.));
-                    self.status(ui, rect(0., h - 39., x, 39.));
-                });
-                self.shelf(ui, rect(0., 57., x, 92.));
-            }
-            if self.transform.is_some(){
+                    ui.set_opacity(opacity);
+                }
+                self.header(ui,rect(0.,0.,w,57.));
+                self.layer_list(ui,rect(x,57.,side,h-57.));
+                self.status(ui,rect(0.,h-39.,x,39.));
+                if !transforming{self.history_buttons(ui,w)}
+            });
+            if transforming {
+                self.history_buttons(ui,w);
+                self.transform_bar(ui,rect(0.,57.,x,51.));
                 bg(ui.painter(),rect(0.,108.,x,41.),BG,0);
-                label(ui.painter(),18.,128.,"拖动框内移动     ·     拖角缩放     ·     上方圆点旋转     ·     Enter 确定，Esc 取消",13.,SUB);
+                label(ui.painter(),18.,128.,"框内拖动移动，双击确定     ·     拖角缩放，角外旋转     ·     Ctrl+Z 撤销     ·     Esc 取消",13.,SUB);
+            }else{
+                self.shelf(ui,rect(0.,57.,x,92.));
             }
             self.canvas(ui, rect(0., 149., x, h - 188.));
         });

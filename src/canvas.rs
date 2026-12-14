@@ -146,8 +146,10 @@ impl Editor {
         let to_world = |v: P| ((v - origin) / zoom).to_pos2();
         let bounds = self.all();
         if let Some(tx) = &mut self.transform {
-            tx.input(&c, origin, zoom, hover && !pan);
-            if let Ok(l) = self.h.doc.get(tx.preview.id) {
+            if tx.input(&c, origin, zoom, hover && !pan) {
+                self.finish_transform(true);
+                c.request_repaint();
+            } else if let Ok(l) = self.h.doc.get(tx.preview.id) {
                 tx.refresh(l)
             }
         }
