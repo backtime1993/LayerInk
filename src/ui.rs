@@ -17,7 +17,12 @@ fn short(s: &str, n: usize) -> String {
 }
 impl Editor {
     pub fn dialog(&self) -> bool {
-        self.ann.text.is_some() || self.rename.is_some() || self.pending.is_some() || self.help
+        self.ann.text.is_some()
+            || self.rename.is_some()
+            || self.pending.is_some()
+            || self.help
+            || self.importing.is_some()
+            || self.import_error.is_some()
     }
     pub fn switch(&mut self, mode: Tool) {
         if mode != self.mode {
@@ -99,7 +104,7 @@ impl Editor {
         }
         let mut trigger = None;
         for (i, (key, tip)) in [
-            ("folder", "打开工程或导入原画  Ctrl+O"),
+            ("folder", "打开工程或导入原画（含 PSD）  Ctrl+O"),
             ("save", "保存  Ctrl+S"),
             ("saveas", "另存为  Ctrl+Shift+S"),
         ]

@@ -24,6 +24,7 @@ __pycache__/
 .vscode/
 .idea/
 .DS_Store
+*.[pP][sS][dDbB]
 *.svg
 *.png
 *.jpg

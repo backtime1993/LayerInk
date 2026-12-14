@@ -30,7 +30,16 @@ pub struct Drag {
     pub mode: Tool,
     pub id: u64,
 }
+pub struct PsdImport {
+    // Dropping the job invalidates the decoder's weak reference.
+    _active: std::sync::Arc<()>,
+    pub path: PathBuf,
+    pub started: Instant,
+    pub rx: mpsc::Receiver<Result<Project, String>>,
+}
 pub struct Editor {
+    pub importing: Option<PsdImport>,
+    pub import_error: Option<String>,
     pub ann: crate::annotations::Annotations,
     pub transform: Option<crate::transform::Transform>,
     pub shade: crate::shade::Shade,
@@ -129,6 +138,8 @@ impl Editor {
             TextureOptions::LINEAR,
         );
         let mut s = Self {
+            importing: None,
+            import_error: None,
             ann: Default::default(),
             transform: None,
             shade: if cfg!(test) {
@@ -477,7 +488,8 @@ impl Editor {
     }
     pub fn open_dialog(&mut self, c: &Context) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("彩线工程或底图", &["svg", "png", "jpg", "jpeg", "webp"])
+            .add_filter("彩线工程或底图", OPEN_TYPES)
+            .add_filter("Photoshop 合成图", &["psd"])
             .pick_file()
         {
             self.request(Pending::Open(p), c)
@@ -490,22 +502,43 @@ impl Editor {
             self.execute(p, c)
         }
     }
+    fn opened(&mut self, path: PathBuf, p: Project, c: &Context) {
+        self.stamp = stamp(&path);
+        self.path = p.native.then(|| path.clone());
+        self.source = path;
+        self.art = p.art;
+        self.h = History::new(p.doc);
+        self.note(p.note);
+        self.reset(c, p.ready)
+    }
     pub fn execute(&mut self, p: Pending, c: &Context) {
         match p {
             Pending::Quit => {
                 self.closing = true;
                 c.send_viewport_cmd(ViewportCommand::Close)
             }
+            Pending::Open(path) if is_psd(&path) => {
+                // Do not replace the open document until the composite is ready.
+                let (tx, rx) = mpsc::channel();
+                let active = std::sync::Arc::new(());
+                let weak = std::sync::Arc::downgrade(&active);
+                self.importing = Some(PsdImport {
+                    _active: active,
+                    path: path.clone(),
+                    started: Instant::now(),
+                    rx,
+                });
+                let ctx = c.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(
+                        load_with_cancel(&path, || weak.strong_count() == 0)
+                            .map_err(|e| e.to_string()),
+                    );
+                    ctx.request_repaint();
+                });
+            }
             Pending::Open(path) => match load(&path) {
-                Ok(p) => {
-                    self.stamp = stamp(&path);
-                    self.path = p.native.then(|| path.clone());
-                    self.source = path;
-                    self.art = p.art;
-                    self.h = History::new(p.doc);
-                    self.note(p.note);
-                    self.reset(c, p.ready)
-                }
+                Ok(p) => self.opened(path, p, c),
                 Err(e) => self.note(format!("打开失败  {e}")),
             },
         }
@@ -533,6 +566,8 @@ impl Editor {
                         && self.drag.is_none()
                         && self.selection.pending.is_none()
                         && self.width_start.is_none()
+                        && self.importing.is_none()
+                        && self.import_error.is_none()
                         && self.pending.is_none()
                         && self.rename.is_none()
                         && !self.help,
@@ -585,6 +620,19 @@ impl Editor {
         Ok(ret)
     }
     pub fn poll(&mut self, c: &Context) {
+        if let Some(job) = self.importing.take() {
+            match job.rx.try_recv() {
+                Ok(Ok(project)) => self.opened(job.path, project, c),
+                Ok(Err(msg)) => self.import_error = Some(msg),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.import_error = Some("PSD 读取中断，请重试。".into())
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.importing = Some(job);
+                    c.request_repaint_after(std::time::Duration::from_millis(60));
+                }
+            }
+        }
         if let Some(r) = self.rx.as_ref().and_then(|x| x.try_recv().ok()) {
             self.rx = None;
             match r {

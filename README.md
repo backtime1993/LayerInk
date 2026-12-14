@@ -12,7 +12,7 @@
 
 1. 解压 [Windows 便携版](https://github.com/backtime1993/LayerInk/releases/latest/download/LayerInk-Windows-x64.zip) 后打开「层绘」。手绘和选层无需 Python。首次启动显示自带的 25 层小狐狸示例，下次启动会尝试恢复上次打开的工程。
 2. 点围巾飘带的黄线，试试按 G 切换聚焦、按 S 独显。按 E 擦一小段，按 Ctrl + Z 撤销。要保留练习请另存文件。
-3. 拖入自己的 PNG、JPEG 或 WebP，按 N 开始画第一个分件。也可以打开带内嵌原画的彩线 SVG。
+3. 拖入自己的 PSD、PNG、JPEG 或 WebP，按 N 开始画第一个分件。也可以打开带内嵌原画的彩线 SVG。
 
 ## 让 Agent 按图绘制
 
@@ -38,6 +38,14 @@ python .\skills\layerink-split\scripts\annotate.py .\examples\fox.png .\examples
 4. 点眼睛控制显示，点锁防止误改。右键单个图层，选择「删除图层」即可删除该行。锁定的图层须先解锁，误删可按 Ctrl + Z 撤销。Alt 点图层眼睛独显，组眼睛可整组开关。在选层工具下按 Tab 临时隐藏所有彩线。底图的眼睛可单独关闭，导出时保留透明背景。
 5. Ctrl + S 保存，Ctrl + Shift + S 另存。工程是自带原画的 SVG，每个分件都有单独的矢量层。再次保存自动保留一份「滚动回退」。临时独显和缩放不写入工程。Ctrl + E 导出当前可见内容的全尺寸 PNG。
 6. 鼠标滚轮以指针为中心缩放，空格拖动或按住中键平移。V 在画布上拾取图层，按 Shift 可切换相交的彩线。Ctrl + Z 撤销，Ctrl + Y 重做，Delete 删除，Ctrl + J 复制。F1 查看快捷键。
+
+## 用 PSD 作为底图
+
+直接将 PSD 拖入层绘，或者按 Ctrl + O 选择文件。层绘读取文件中保存的合成画面，保留原尺寸和合成图的透明区域。可以在上方画彩线、加标注。按 Ctrl + S 另存为内嵌底图的 SVG 工程，按 Ctrl + E 导出 PNG。原 PSD 保持不变，Photoshop 的独立图层不会导入，之后修改源文件也不会自动同步。
+
+- 如果文件缺少合成图，请在 Photoshop 中开启「最大兼容性」后另存 PSD，或导出 PNG。
+- 支持 RGB、灰度、8 位索引色和常见 CMYK 合成图，底图转为 8 位。CMYK 和 HDR 为近似预览，不做 ICC 配置文件转换。需要精确颜色时，建议先在 Photoshop 中转为 sRGB。
+- 画布最多 1.2 亿像素。PSB 大型文档和 Lab 等模式请先转为 RGB 的 PSD 或 PNG。
 
 ## 编辑与弹窗
 

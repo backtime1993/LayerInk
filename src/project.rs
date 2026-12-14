@@ -74,21 +74,34 @@ fn visible(n: Node<'_, '_>) -> bool {
 fn inherits<'a, 'b>(n: Node<'a, 'b>, k: &str) -> Option<&'a str> {
     n.ancestors().find_map(|q| attr(q, k))
 }
+pub const OPEN_TYPES: &[&str] = &["svg", "psd", "png", "jpg", "jpeg", "webp"];
+pub fn is_psd(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("psd"))
+}
 pub fn load(p: &Path) -> Result<Project> {
-    ensure!(p.metadata()?.len() < 450_000_000, "工程过大");
-    let bytes = fs::read(p).with_context(|| format!("无法打开 {}", p.display()))?;
-    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-        let art = art(bytes)?;
-        let doc = Doc::template(art.w);
-        return Ok(Project {
-            art,
-            doc,
-            native: false,
-            ready: None,
-            note: "已建立分件模板，直接选层绘制".into(),
-        });
-    }
-    parse(std::str::from_utf8(&bytes)?)
+    load_with_cancel(p, || false)
+}
+pub fn load_with_cancel(p: &Path, cancelled: impl Fn() -> bool) -> Result<Project> {
+    let (bytes, note) = if is_psd(p) {
+        crate::psd::composite(p, cancelled)?
+    } else {
+        ensure!(p.metadata()?.len() < 450_000_000, "工程过大");
+        let data = fs::read(p).with_context(|| format!("无法打开 {}", p.display()))?;
+        if p.extension().is_some_and(|s| s.eq_ignore_ascii_case("svg")) {
+            return parse(std::str::from_utf8(&data)?);
+        }
+        (data, "已建立分件模板，直接选层绘制")
+    };
+    let art = art(bytes)?;
+    let doc = Doc::template(art.w);
+    Ok(Project {
+        art,
+        doc,
+        native: false,
+        ready: None,
+        note: note.into(),
+    })
 }
 pub fn parse(xml: &str) -> Result<Project> {
     let tree = roxmltree::Document::parse(xml)?;
@@ -376,6 +389,7 @@ pub fn save(p: &Path, a: &Art, d: &Doc, expected: Option<(SystemTime, u64)>) -> 
         "请使用 .svg 扩展名"
     );
     let s = svg(a, d);
+    ensure!(s.len() < 450_000_000, "工程过大，请缩小底图后再保存");
     let tmp = p.with_extension(format!("{}.{}.tmp", std::process::id(), d.next));
     ensure!(stamp(p) == expected, "文件已被改动，请另存为");
     let mut f = fs::OpenOptions::new()
@@ -444,7 +458,14 @@ pub fn thumbnail(a: &mut Art) -> Result<()> {
 pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
     use tiny_skia::*;
     let mut pix = if d.bg {
-        let mut bytes = image::load_from_memory(&a.bytes)?.into_rgba8().into_raw();
+        let image = image::load_from_memory(&a.bytes)?;
+        // With only the background visible avoid a lossy premultiply/unpremultiply
+        // round trip on partially transparent pixels.
+        if !d.layers.iter().any(|l| l.visible && !l.lines.is_empty()) {
+            image.save_with_format(p, image::ImageFormat::Png)?;
+            return Ok(());
+        }
+        let mut bytes = image.into_rgba8().into_raw();
         for c in bytes.chunks_exact_mut(4) {
             if c[3] != 255 {
                 for i in 0..3 {

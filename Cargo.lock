@@ -1348,13 +1348,14 @@ dependencies = [
 
 [[package]]
 name = "layerink"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "base64",
  "eframe",
  "egui",
  "embed-resource",
+ "flate2",
  "image",
  "rfd",
  "roxmltree",

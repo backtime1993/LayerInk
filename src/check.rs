@@ -1433,3 +1433,63 @@ fn dim_background_is_shared_but_independent_of_focus_and_history() {
     key(&c, &mut e, Key::Escape);
     assert!(!e.dialog() && !e.closing && !e.h.dirty());
 }
+
+#[test]
+fn psd_background_cancel_failure_and_success_preserve_work() {
+    let (c, mut e) = setup();
+    let src = e.source.clone();
+    let path = PathBuf::from(format!("target/import-check-{}.psd", std::process::id()));
+    fs::create_dir_all("target").unwrap();
+    fs::write(&path, b"8BPS").unwrap();
+    e.request(Pending::Open(path.clone()), &c);
+    assert!(e.dialog());
+    key(&c, &mut e, Key::Escape);
+    assert!(!e.dialog() && e.source == src);
+    let wait = |e: &mut Editor| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while e.importing.is_some() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+            e.poll(&c);
+        }
+    };
+    e.request(Pending::Open(path.clone()), &c);
+    wait(&mut e);
+    assert!(e.import_error.is_some() && e.source == src);
+    settle(&c, &mut e);
+    tap(&c, &mut e, "import-close");
+    assert!(!e.dialog());
+    let mut file = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+    file.extend(20u32.to_be_bytes());
+    file.extend(40u32.to_be_bytes());
+    file.extend([0, 8, 0, 3]);
+    file.extend([0; 14]);
+    file.extend([90; 40 * 20 * 3]);
+    fs::write(&path, &file).unwrap();
+    e.add(false);
+    e.rename = None;
+    assert!(e.h.dirty());
+    e.request(Pending::Open(path.clone()), &c);
+    assert!(e.pending.is_some() && e.importing.is_none());
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(e.h.dirty() && e.source == src);
+    assert!(OPEN_TYPES.contains(&"psd"));
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 920.))),
+        dropped_files: vec![DroppedFile {
+            path: Some(path.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let _ = c.run(raw, |ctx| e.drop_file(ctx));
+    settle(&c, &mut e);
+    tap(&c, &mut e, "discard");
+    wait(&mut e);
+    assert_eq!(e.source, path);
+    assert!(!e.dialog() && !e.h.dirty() && e.path.is_none());
+    assert_eq!((e.art.w, e.art.h), (40, 20));
+    assert_eq!(fs::read(&path).unwrap(), file);
+    fs::remove_file(path).unwrap();
+}

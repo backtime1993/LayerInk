@@ -23,6 +23,18 @@ use std::{
     time::{Duration, Instant},
 };
 impl Editor {
+    fn drop_file(&mut self, ctx: &Context) {
+        if !self.dialog()
+            && self.transform.is_none()
+            && self.ann.draft.is_none()
+            && self.drag.is_none()
+            && self.selection.pending.is_none()
+            && self.width_start.is_none()
+            && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
+        {
+            self.request(Pending::Open(p), ctx)
+        }
+    }
     fn keys(&mut self, c: &Context) {
         if Popup::is_any_open(c) {
             return;
@@ -150,6 +162,12 @@ impl eframe::App for Editor {
             self.first = false
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            if self.importing.is_some() || self.import_error.is_some() {
+                self.importing = None;
+                self.import_error = None;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                return;
+            }
             if self.rename.is_some() || self.help || self.pending.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
@@ -176,14 +194,7 @@ impl eframe::App for Editor {
                 }
             }
         }
-        if !self.dialog()
-            && self.transform.is_none()
-            && self.ann.draft.is_none()
-            && self.drag.is_none()
-            && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
-        {
-            self.request(Pending::Open(p), ctx)
-        }
+        self.drop_file(ctx);
         self.keys(ctx);
         self.ui_main(ctx);
         self.dialogs(ctx);
@@ -309,7 +320,8 @@ fn main() -> eframe::Result {
                     std::process::exit(1)
                 }
                 if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("打开原画或工程", &["jpg", "jpeg", "png", "webp", "svg"])
+                    .add_filter("彩线工程或底图", OPEN_TYPES)
+                    .add_filter("Photoshop 合成图", &["psd"])
                     .pick_file()
                 {
                     pair = (p.clone(), load(&p))

@@ -340,7 +340,9 @@ fn groups(ui: &mut Ui, icons: &Icons, doc: &layerink::model::Doc, group: &mut St
 
 impl Editor {
     pub fn dialogs(&mut self, c: &Context) {
-        if self.ann.text.is_some() {
+        if self.importing.is_some() || self.import_error.is_some() {
+            self.import_dialog(c)
+        } else if self.ann.text.is_some() {
             self.text_dialog(c)
         } else if self.help {
             self.shortcuts(c)
@@ -348,6 +350,74 @@ impl Editor {
             self.rename_dialog(c)
         } else if self.pending.is_some() {
             self.save_dialog(c)
+        }
+    }
+    fn import_dialog(&mut self, c: &Context) {
+        let error = self.import_error.as_deref();
+        let waiting = error.is_none();
+        let menu = Popup::is_any_open(c);
+        if waiting
+            && self
+                .importing
+                .as_ref()
+                .is_some_and(|job| job.started.elapsed().as_millis() < 180)
+        {
+            if c.input(|i| i.key_pressed(Key::Escape)) {
+                self.importing = None;
+            }
+            return;
+        }
+        let mut cancel = false;
+        modal(
+            if waiting { "psd-opening" } else { "psd-error" },
+            self.shade,
+        )
+        .show(c, |ui| {
+            cancel = head(
+                ui,
+                &self.icons,
+                &mut self.shade,
+                420.,
+                "picture",
+                if waiting {
+                    "正在导入 PSD"
+                } else {
+                    "无法导入 PSD"
+                },
+            );
+            if let Some(msg) = error {
+                ui.label(RichText::new(msg).size(17.).color(INK));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(20.).color(ACC));
+                    ui.label(
+                        RichText::new("正在读取合成画面，原文件保持不变。")
+                            .size(16.)
+                            .color(MUTED),
+                    );
+                });
+            }
+            let r = footer(ui);
+            cancel |= action(
+                ui,
+                "import-close",
+                rect(r.right() - 112., r.top(), 112., 42.),
+                if waiting { "取消导入" } else { "知道了" },
+                if waiting {
+                    Tone::Secondary
+                } else {
+                    Tone::Primary
+                },
+                true,
+            )
+            .clicked();
+        });
+        if cancel
+            || (!menu
+                && c.input(|i| i.key_pressed(Key::Escape) || !waiting && i.key_pressed(Key::Enter)))
+        {
+            self.importing = None;
+            self.import_error = None;
         }
     }
     fn rename_dialog(&mut self, c: &Context) {
@@ -620,7 +690,7 @@ impl Editor {
                 ui.painter(),
                 hint.left() + 4.,
                 hint.center().y,
-                "可将 SVG、PNG、JPEG 或 WebP 拖入窗口打开。",
+                "可拖入 SVG、PNG、JPEG、WebP 或 PSD。PSD 按单张底图导入。",
                 14.,
                 MUTED,
             );
