@@ -65,6 +65,7 @@ pub struct Editor {
     pub solo: Option<u64>,
     pub reveal: bool,
     pub filter: String,
+    pub parts: Option<crate::parts::Panel>,
     pub rename: Option<(u64, String, String, bool)>,
     pub toast: (String, Instant),
     pub pending: Option<Pending>,
@@ -169,6 +170,7 @@ impl Editor {
             solo: None,
             reveal: false,
             filter: String::new(),
+            parts: None,
             rename: None,
             toast: (p.note, Instant::now()),
             pending: None,
@@ -231,6 +233,7 @@ impl Editor {
         self.width_start = None;
         self.filter.clear();
         self.solo = None;
+        self.parts = None;
         self.rename = None;
         self.show_lines = true;
         self.zoom = 1.;
@@ -272,7 +275,11 @@ impl Editor {
                 self.img = Some(c.load_texture("draft", im, TextureOptions::LINEAR))
             }
         }
-        self.mode = if self
+        self.mode = if self.h.doc.layers.is_empty() {
+            self.ink = PAL[0];
+            self.pen = (self.art.w as f32 / 1300.).clamp(1.5, 10.);
+            Tool::New
+        } else if self
             .h
             .doc
             .layers
@@ -361,31 +368,25 @@ impl Editor {
         }
     }
     pub fn add(&mut self, copy: bool) {
+        if !copy {
+            let g = self.h.doc.selected().map_or("自定义", |l| l.group.as_str());
+            self.rename = Some((0, format!("新部件 {}", self.h.doc.next), g.into(), true));
+            return;
+        }
+        let Some(mut layer) = self.h.doc.selected().cloned() else {
+            return;
+        };
         let old = self.h.doc.clone();
-        let a = old.selected();
-        let g = a.map_or("新分件", |l| l.group.as_str());
         let id = self
             .h
             .doc
-            .add(g, &format!("新部件 {}", old.next), self.ink, self.pen);
-        if copy {
-            if let Some(a) = a {
-                let mut l = a.clone();
-                l.id = id;
-                l.name += " 副本";
-                l.locked = false;
-                l.visible = true;
-                *self.h.doc.edit(id).unwrap() = l
-            }
-        }
-        self.changed(old);
-        self.filter.clear();
-        self.select(id);
-        self.mode = Tool::Pen;
-        self.show_lines = true;
-        if !copy {
-            self.edit_name(id)
-        }
+            .add(&layer.group, &layer.name, layer.color, layer.width);
+        layer.id = id;
+        layer.name += " 副本";
+        layer.locked = false;
+        layer.visible = true;
+        *self.h.doc.edit(id).unwrap() = layer;
+        self.parts_changed(old);
     }
     pub fn edit_name(&mut self, id: u64) {
         if let Ok(l) = self.h.doc.get(id) {
@@ -558,7 +559,8 @@ impl Editor {
                     );
                 }
             }
-            "apply" | "undo" | "redo" | "save" | "focus" | "pick" | "unpin" => {
+            "artwork" | "propose" | "apply" | "undo" | "redo" | "save" | "focus" | "pick"
+            | "unpin" => {
                 ensure!(
                     self.transform.is_none()
                         && self.ann.text.is_none()
@@ -569,6 +571,7 @@ impl Editor {
                         && self.importing.is_none()
                         && self.import_error.is_none()
                         && self.pending.is_none()
+                        && self.parts.is_none()
                         && self.rename.is_none()
                         && !self.help,
                     "用户正在编辑，请稍后重试"
@@ -578,6 +581,8 @@ impl Editor {
                     "版本已变，请重新读取"
                 );
                 match action {
+                    "artwork" => ret["png"] = json!(self.artwork_preview()?),
+                    "propose" => ret["suggested"] = json!(self.suggest(&v["parts"])?),
                     "apply" => {
                         let old = self.h.doc.clone();
                         let doc = apply(&old, v)?;

@@ -255,6 +255,19 @@ fn field(
 
 fn groups(ui: &mut Ui, icons: &Icons, doc: &layerink::model::Doc, group: &mut String) {
     let r = row(ui, 48.);
+    if doc.layers.is_empty() {
+        let input = field(
+            ui,
+            r.shrink2(vec2(16., 0.)),
+            Id::new("group-field"),
+            group,
+            "输入新分组",
+            false,
+            64,
+        );
+        outline(ui, r, input.has_focus(), group.trim().is_empty());
+        return;
+    }
     let btn = icons.button(
         ui,
         rect(r.right() - 43., r.top() + 5., 38., 38.),
@@ -340,7 +353,9 @@ fn groups(ui: &mut Ui, icons: &Icons, doc: &layerink::model::Doc, group: &mut St
 
 impl Editor {
     pub fn dialogs(&mut self, c: &Context) {
-        if self.importing.is_some() || self.import_error.is_some() {
+        if self.parts.is_some() {
+            self.parts_dialog(c)
+        } else if self.importing.is_some() || self.import_error.is_some() {
             self.import_dialog(c)
         } else if self.ann.text.is_some() {
             self.text_dialog(c)
@@ -424,14 +439,30 @@ impl Editor {
         let Some((id, mut name, mut group, first)) = self.rename.take() else {
             return;
         };
-        let Ok(layer) = self.h.doc.get(id) else {
+        let fresh = layerink::model::Layer::new(0, "", "", self.ink, self.pen);
+        let layer = if id == 0 {
+            &fresh
+        } else if let Ok(l) = self.h.doc.get(id) {
+            l
+        } else {
             return;
         };
         let menu_open = Popup::is_any_open(c);
         let mut cancel = false;
         let mut apply = false;
         modal("rename", self.shade).show(c, |ui| {
-            cancel = head(ui, &self.icons, &mut self.shade, 426., "layers", "编辑部件");
+            cancel = head(
+                ui,
+                &self.icons,
+                &mut self.shade,
+                426.,
+                "layers",
+                if id == 0 {
+                    "新建部件"
+                } else {
+                    "编辑部件"
+                },
+            );
             caption(ui, "部件名称", &format!("{} / 64", name.chars().count()));
             let r = row(ui, 48.);
             let dot = r.left_center() + vec2(22., 0.);
@@ -473,7 +504,7 @@ impl Editor {
                 14.,
                 if valid { ACC } else { DANGER },
             );
-            let (ok, back) = buttons(ui, r, "确定", valid);
+            let (ok, back) = buttons(ui, r, if id == 0 { "创建" } else { "确定" }, valid);
             cancel |= back;
             apply = valid
                 && (ok
@@ -487,6 +518,14 @@ impl Editor {
         }
         if !apply {
             self.rename = Some((id, name, group, false));
+            return;
+        }
+        if id == 0 {
+            let old = self.h.doc.clone();
+            self.h
+                .doc
+                .add(group.trim(), name.trim(), self.ink, self.pen);
+            self.parts_changed(old);
             return;
         }
         if name.trim() == layer.name && group.trim() == layer.group {

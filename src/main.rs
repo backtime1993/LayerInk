@@ -8,6 +8,7 @@ mod check;
 mod dialogs;
 mod editor;
 mod outline;
+mod parts;
 mod picker;
 mod selection;
 mod shade;
@@ -168,7 +169,8 @@ impl eframe::App for Editor {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
             }
-            if self.rename.is_some() || self.help || self.pending.is_some() {
+            if self.parts.is_some() || self.rename.is_some() || self.help || self.pending.is_some()
+            {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
             }

@@ -91,10 +91,10 @@ pub fn load_with_cancel(p: &Path, cancelled: impl Fn() -> bool) -> Result<Projec
         if p.extension().is_some_and(|s| s.eq_ignore_ascii_case("svg")) {
             return parse(std::str::from_utf8(&data)?);
         }
-        (data, "已建立分件模板，直接选层绘制")
+        (data, "已载入原画，可直接绘制第一个部件")
     };
     let art = art(bytes)?;
-    let doc = Doc::template(art.w);
+    let doc = Doc::default();
     Ok(Project {
         art,
         doc,

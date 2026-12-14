@@ -20,7 +20,7 @@ fn eraser_intersections_only() {
 #[test]
 fn import_native_rollback() {
     let p = load(std::path::Path::new("assets/mark.png")).unwrap();
-    assert!(p.doc.layers.len() > 75);
+    assert!(p.doc.layers.is_empty() && p.doc.active == 0 && p.doc.next == 1);
     let mut d = p.doc.clone();
     std::fs::create_dir_all("target").unwrap();
     let test = PathBuf::from(format!("target/test-{}.svg", tick()));
@@ -38,7 +38,9 @@ fn import_native_rollback() {
     d.remove(id).unwrap();
     save(&test, &p.art, &d, st).unwrap();
     assert!(save(&test, &p.art, &d, st).is_err());
-    assert!(load(&test).unwrap().doc.get(id).is_err());
+    let reopened = load(&test).unwrap();
+    assert!(reopened.doc.layers.is_empty());
+    assert_eq!(reopened.doc.next, id + 1);
     let b = test.with_file_name(format!(
         "{}·滚动回退.svg",
         test.file_stem().unwrap().to_string_lossy()

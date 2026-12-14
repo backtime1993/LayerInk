@@ -5,8 +5,8 @@ use std::sync::Arc;
 impl Editor {
     pub fn begin_line(&mut self, mode: Tool, pos: P) {
         let before = self.h.doc.clone();
-        let id = if mode == Tool::New {
-            let g = before.selected().map_or("新分件", |l| l.group.as_str());
+        let id = if mode == Tool::New || (mode == Tool::Pen && before.layers.is_empty()) {
+            let g = before.selected().map_or("自定义", |l| l.group.as_str());
             let color = if before.selected().is_some_and(|l| l.color == self.ink) {
                 PAL[(PAL.iter().position(|&v| v == self.ink).unwrap_or(2) + 3) % 9]
             } else {

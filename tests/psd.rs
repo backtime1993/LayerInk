@@ -142,7 +142,7 @@ fn psd_round_trip_preserves_alpha_without_psd_layer_data() {
     let src = load(&p.0).unwrap();
     let svg_path = Image(p.0.with_extension("svg"));
     let png = Image(p.0.with_extension("png"));
-    assert!(!src.native && src.doc.layers.iter().all(|l| l.lines.is_empty()));
+    assert!(!src.native && src.doc.layers.is_empty());
     assert!(save(&p.0, &src.art, &src.doc, stamp(&p.0)).is_err());
     save(&svg_path.0, &src.art, &src.doc, None).unwrap();
     assert_eq!(fs::read(&p.0).unwrap(), input);

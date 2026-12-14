@@ -18,6 +18,7 @@ fn short(s: &str, n: usize) -> String {
 impl Editor {
     pub fn dialog(&self) -> bool {
         self.ann.text.is_some()
+            || self.parts.is_some()
             || self.rename.is_some()
             || self.pending.is_some()
             || self.help
@@ -580,15 +581,32 @@ impl Editor {
         let pill = rect(x + 62., y + 16., 44., 22.);
         bg(&p, pill, HOVER, 8);
         center(&p, pill, &count.to_string(), 13., SUB);
+        if count > 0
+            && self
+                .icons
+                .button(
+                    ui,
+                    rect(right - 155., y + 10., 32., 32.),
+                    "agent",
+                    "按图建议部件 / 清理旧模板空层",
+                    false,
+                )
+                .clicked()
+        {
+            self.parts = Some(crate::parts::Panel::Connect);
+        }
         let mut cmd = 0;
         for (i, (ico, tip)) in [
             ("layers", "全部折叠或展开"),
             ("eye", "全部显示或隐藏"),
-            ("plus", "新建图层  Ctrl+Shift+N"),
+            ("plus", "新建部件  Ctrl+N"),
         ]
         .into_iter()
         .enumerate()
         {
+            if count == 0 && i < 2 {
+                continue;
+            }
             if self
                 .icons
                 .button(
@@ -624,6 +642,16 @@ impl Editor {
             3 => self.add(false),
             _ => {}
         }
+        if count == 0 {
+            self.empty_parts(ui, rect(x + 14., y + 55., w - 28., r.height() - 153.));
+        } else {
+            self.layer_rows(ui, r);
+        }
+        self.layer_footer(ui, r);
+    }
+    fn layer_rows(&mut self, ui: &mut Ui, r: Rect) {
+        let (x, y, w, right) = (r.left(), r.top(), r.width(), r.right());
+        let p = ui.painter().clone();
         let sr = rect(x + 14., y + 53., w - 28., 33.);
         bg(&p, sr, HOVER, 9);
         self.icons
@@ -675,17 +703,7 @@ impl Editor {
             start = end;
         }
         if rows.is_empty() {
-            center(
-                &p,
-                view,
-                if count == 0 {
-                    "点 + 新建分件图层"
-                } else {
-                    "未找到部件"
-                },
-                14.,
-                SUB,
-            )
+            center(&p, view, "未找到部件", 14., SUB)
         }
         let mut action = None;
         let mut remove_id = None;
@@ -980,6 +998,12 @@ impl Editor {
                 }
             }
         }
+    }
+    fn layer_footer(&mut self, ui: &mut Ui, r: Rect) {
+        let (x, w, right) = (r.left(), r.width(), r.right());
+        let p = ui.painter().clone();
+        let count = self.h.doc.layers.len();
+        let active = self.h.doc.active;
         let bottom = r.bottom();
         bg(&p, rect(x + 14., bottom - 95., w - 28., 1.), LINE, 0);
         if self
@@ -1003,6 +1027,16 @@ impl Editor {
         self.icons
             .draw(&p, "lock", pos2(right - 28., bottom - 73.), 15., SUB);
         bg(&p, rect(x + 1., bottom - 51., w - 1., 1.), LINE, 0);
+        if count == 0 {
+            center(
+                &p,
+                rect(x, bottom - 51., w, 51.),
+                "N   直接绘制新部件",
+                14.,
+                SUB,
+            );
+            return;
+        }
         for (i, (ico, tip)) in [
             ("solo", "独显当前层  S"),
             ("pen", "重命名或移动到组  F2"),

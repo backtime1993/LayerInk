@@ -60,14 +60,14 @@ def validate(plan, original):
 
 
 def create(helper, src, plan_path, svg, preview):
-    require(src.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}, "Input must be a raster image")
+    require(src.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".psd"}, "Input must be a raster image")
     require(svg.suffix.lower() == ".svg" and not svg.exists(), "Choose a new SVG path")
     if preview:
         require(preview.suffix.lower() == ".png" and not preview.exists(), "Choose a new PNG path")
     original = run(helper, "inspect", src)
-    require(all(layer["lines"] == 0 for layer in original["layers"]), "Expected empty template")
+    require(all(layer["lines"] == 0 for layer in original["layers"]), "Expected unmarked artwork")
     parts = validate(json.loads(plan_path.read_text(encoding="utf-8-sig")), original)
-    # Only the just-created in-memory template is cleared. Never edit a source project.
+    # Earlier assistants created empty template layers for raster input.
     ops = [dict(op="delete", id=layer["id"]) for layer in original["layers"]]
     ops.extend(dict(op="add", **p) for p in reversed(parts))
     with tempfile.TemporaryDirectory(prefix="layerink-plan-") as work:

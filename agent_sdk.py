@@ -1,6 +1,7 @@
 """本机层绘接口。只依赖 Python 标准库和同目录的层绘助手。"""
 from contextlib import contextmanager
 from pathlib import Path
+import base64
 import json
 import subprocess
 import tempfile
@@ -65,6 +66,18 @@ class Session:
         if len(hits) != 1:
             raise LookupError(f"{name} 匹配到 {len(hits)} 层，请指定分组或编号")
         return hits[0]["id"]
+
+    def artwork(self, destination):
+        """导出当前版本的纯底图预览，最长边 1600 像素，拒绝覆盖。"""
+        data = base64.b64decode(self._send("artwork")["png"], validate=True)
+        path = Path(destination)
+        with path.open("xb") as out:
+            out.write(data)
+        return path
+
+    def propose(self, parts):
+        """提交分组和名称供用户勾选，不直接写入图层或保存。"""
+        return self._send("propose", parts=list(parts))
 
     def paths(self, layer_id):
         v = _call("live", self.key, request={"action": "inspect", "detail": True, "id": layer_id})

@@ -39,7 +39,7 @@ fn key(c: &Context, e: &mut Editor, k: Key) {
     frame(c, e, vec![event(true)]);
     frame(c, e, vec![event(false)]);
 }
-fn setup() -> (Context, Editor) {
+fn fresh_artwork() -> (Context, Editor) {
     let c = Context::default();
     style::init(&c);
     let src = PathBuf::from("assets/mark.png");
@@ -47,6 +47,158 @@ fn setup() -> (Context, Editor) {
         &c,
         src.clone(),
         load(&src).unwrap(),
+        Instant::now(),
+        false,
+        false,
+    );
+    settle(&c, &mut e);
+    (c, e)
+}
+
+#[test]
+fn custom_first_part_cancel_create_undo_and_draw() {
+    let (c, mut e) = fresh_artwork();
+    assert!(e.h.doc.layers.is_empty() && e.mode == Tool::New);
+    tap(&c, &mut e, "new-part");
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(!e.h.dirty() && e.h.doc.next == 1);
+    shortcut(&c, &mut e, Key::N, false);
+    settle(&c, &mut e);
+    frame(&c, &mut e, vec![Event::Text(" 虹膜 ".into())]);
+    tap(&c, &mut e, "group-field");
+    shortcut(&c, &mut e, Key::A, false);
+    frame(&c, &mut e, vec![Event::Text("眼睛".into())]);
+    tap(&c, &mut e, "dialog-apply");
+    let layer = e.h.doc.selected().unwrap();
+    assert_eq!(
+        (layer.group.as_str(), layer.name.as_str()),
+        ("眼睛", "虹膜")
+    );
+    assert!(e.mode == Tool::Pen);
+    e.undo(false);
+    assert!(e.h.doc.layers.is_empty() && !e.h.dirty());
+    for mode in [Tool::Pen, Tool::New] {
+        e.switch(mode);
+        let a = canvas_point(&e, pos2(10., 10.));
+        let b = canvas_point(&e, pos2(52., 28.));
+        transform_drag(&c, &mut e, a, b);
+        assert_eq!(e.h.doc.layers.len(), 1);
+        assert_eq!(e.h.doc.selected().unwrap().lines.len(), 1);
+        e.undo(false);
+    }
+}
+
+#[test]
+fn review_is_explicit_revision_bound_and_undoable() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (c, mut e) = fresh_artwork();
+    tap(&c, &mut e, "parts-agent");
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(!e.dialog() && !e.h.dirty());
+    let rev = e.h.rev;
+    let preview = e
+        .agent_action(&json!({"action":"artwork","rev":rev}))
+        .unwrap();
+    let png = STANDARD.decode(preview["png"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        image::load_from_memory(&png).unwrap().to_rgba8(),
+        image::load_from_memory(&e.art.bytes).unwrap().to_rgba8()
+    );
+    let req = json!({"action":"propose","rev":rev,"parts":[
+        {"group":"眼睛","name":"虹膜 "},{"group":"眼睛","name":"虹膜"},{"group":"眼睛","name":"瞳孔"},{"group":"眼睛","name":"高光"}
+    ]});
+    assert_eq!(e.agent_action(&req).unwrap()["suggested"], 3);
+    assert!(e.agent_action(&json!({"action":"undo","rev":rev})).is_err());
+    assert!(e.h.doc.layers.is_empty() && !e.h.dirty());
+    settle(&c, &mut e);
+    key(&c, &mut e, Key::Escape);
+    assert!(!e.dialog() && !e.h.dirty());
+    e.agent_action(&req).unwrap();
+    settle(&c, &mut e);
+    tap(&c, &mut e, "parts-toggle");
+    tap(&c, &mut e, "dialog-apply");
+    assert!(e.dialog() && e.h.doc.layers.is_empty());
+    let Some(parts::Panel::Review(rows)) = &mut e.parts else {
+        panic!()
+    };
+    rows[0].1 = true;
+    rows[2].1 = true;
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dialog-apply");
+    assert_eq!(
+        e.h.doc
+            .layers
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["虹膜", "高光"]
+    );
+    assert!(e.agent_action(&req).is_err());
+    assert!(
+        e.agent_action(&json!({"action":"artwork","rev":rev}))
+            .is_err()
+    );
+    assert_eq!(
+        e.suggest(&json!([{"group":"眼睛","name":"虹膜"}])).unwrap(),
+        0
+    );
+    assert!(!e.dialog());
+    e.undo(false);
+    assert!(e.h.doc.layers.is_empty() && !e.h.dirty());
+    e.undo(true);
+    assert_eq!(e.h.doc.layers.len(), 2);
+}
+
+#[test]
+fn malformed_suggestions_never_mutate() {
+    let (_, mut e) = fresh_artwork();
+    for p in [
+        json!([]),
+        json!([{"group":" ","name":"A"}]),
+        json!([{"group":"g","name":"a","op":"delete"}]),
+        json!([{"group":"g","name":"a"},{"group":"g","name":"a\nb"}]),
+        json!(vec![json!({"group":"g","name":"a"}); 257]),
+    ] {
+        assert!(e.suggest(&p).is_err());
+        assert!(!e.dialog() && !e.h.dirty());
+    }
+}
+
+#[test]
+fn prune_only_unmodified_visible_legacy_layers() {
+    let (c, mut e) = setup();
+    e.h.doc.edit(1).unwrap().locked = true;
+    e.h.doc.edit(2).unwrap().visible = false;
+    e.h.doc.edit(3).unwrap().name = "自建".into();
+    e.h.doc.edit(4).unwrap().color = 0;
+    e.h.doc.edit(5).unwrap().width = 99.;
+    e.h.doc.edit(6).unwrap().group = "特别".into();
+    attach_path(&mut e, 7, "M10 10 L50 60");
+    let custom = e.h.doc.add("自建", "发丝", 0x88ffff, 2.);
+    let before = svg(&e.art, &e.h.doc);
+    e.parts = Some(parts::Panel::Connect);
+    settle(&c, &mut e);
+    tap(&c, &mut e, "parts-prune");
+    assert_eq!(svg(&e.art, &e.h.doc), before);
+    tap(&c, &mut e, "dialog-apply");
+    assert_eq!(e.h.doc.layers.len(), 8);
+    assert!(e.h.doc.get(custom).is_ok() && e.h.doc.get(7).is_ok());
+    e.undo(false);
+    assert_eq!(svg(&e.art, &e.h.doc), before);
+}
+
+fn setup() -> (Context, Editor) {
+    let c = Context::default();
+    style::init(&c);
+    let src = PathBuf::from("assets/mark.png");
+    let mut e = Editor::new(
+        &c,
+        src.clone(),
+        {
+            let mut p = load(&src).unwrap();
+            p.doc = layerink::model::Doc::template(p.art.w);
+            p
+        },
         Instant::now(),
         false,
         false,
@@ -1467,7 +1619,8 @@ fn psd_background_cancel_failure_and_success_preserve_work() {
     file.extend([90; 40 * 20 * 3]);
     fs::write(&path, &file).unwrap();
     e.add(false);
-    e.rename = None;
+    settle(&c, &mut e);
+    tap(&c, &mut e, "dialog-apply");
     assert!(e.h.dirty());
     e.request(Pending::Open(path.clone()), &c);
     assert!(e.pending.is_some() && e.importing.is_none());
@@ -1489,6 +1642,7 @@ fn psd_background_cancel_failure_and_success_preserve_work() {
     wait(&mut e);
     assert_eq!(e.source, path);
     assert!(!e.dialog() && !e.h.dirty() && e.path.is_none());
+    assert!(e.h.doc.layers.is_empty());
     assert_eq!((e.art.w, e.art.h), (40, 20));
     assert_eq!(fs::read(&path).unwrap(), file);
     fs::remove_file(path).unwrap();
