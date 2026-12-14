@@ -728,6 +728,7 @@ impl Editor {
             )
         }
         let mut action = None;
+        let mut remove_id = None;
         let active = self.h.doc.active;
         let scroll_y = self
             .reveal
@@ -887,6 +888,68 @@ impl Editor {
                                 if lock.hovered() { ACC } else { SUB },
                             )
                         }
+                        // Bind the menu to a stable layer ID, even if this is not the selected row.
+                        let target = res.union(eye).union(lock.clone());
+                        if target.enabled() {
+                            target.context_menu(|ui| {
+                                ui.set_width(194.);
+                                ui.spacing_mut().item_spacing = vec2(0., 3.);
+                                ui.add_space(3.);
+                                ui.label(RichText::new(short(&l.name, 12)).size(13.).color(SUB))
+                                    .on_hover_text(&l.name);
+                                ui.separator();
+                                let (b, _) =
+                                    ui.allocate_exact_size(vec2(194., 32.), Sense::hover());
+                                let id = Id::new(("remove-layer", l.id));
+                                let btn = ui.interact(
+                                    b,
+                                    id,
+                                    if l.locked {
+                                        Sense::hover()
+                                    } else {
+                                        Sense::click()
+                                    },
+                                );
+                                let ink = if l.locked {
+                                    SUB
+                                } else {
+                                    Color32::from_rgb(207, 49, 70)
+                                };
+                                if btn.hovered() && !l.locked {
+                                    bg(ui.painter(), b, Color32::from_rgb(255, 235, 239), 6);
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                self.icons.draw(
+                                    ui.painter(),
+                                    if l.locked { "lock" } else { "delete" },
+                                    pos2(b.left() + 16., b.center().y),
+                                    17.,
+                                    ink,
+                                );
+                                label(
+                                    ui.painter(),
+                                    b.left() + 32.,
+                                    b.center().y,
+                                    "删除图层",
+                                    14.,
+                                    ink,
+                                );
+                                txt(
+                                    ui.painter(),
+                                    pos2(b.right() - 9., b.center().y),
+                                    if l.locked { "已锁定" } else { "Delete" },
+                                    12.,
+                                    SUB,
+                                    Align2::RIGHT_CENTER,
+                                );
+                                let del =
+                                    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
+                                if !l.locked && (btn.clicked() || del) {
+                                    remove_id = Some(l.id);
+                                    ui.close();
+                                }
+                            });
+                        }
                         if lock.on_hover_text("锁定 / 解锁").clicked() {
                             action = Some((i, None, 5))
                         }
@@ -894,7 +957,9 @@ impl Editor {
                 }
             });
         });
-        if let Some((i, e, op)) = action {
+        if let Some(id) = remove_id {
+            self.delete_layer(id)
+        } else if let Some((i, e, op)) = action {
             let id = self.h.doc.layers[i].id;
             match op {
                 1 => {

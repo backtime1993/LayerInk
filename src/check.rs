@@ -1130,3 +1130,90 @@ fn quick_clicks_in_different_places_do_not_confirm_transform() {
     assert!(e.transform.is_none());
     assert!(!e.h.dirty());
 }
+
+fn open_row_menu(c: &Context, e: &mut Editor, p: Pos2) {
+    frame(c, e, vec![Event::PointerMoved(p)]);
+    for pressed in [true, false] {
+        frame(
+            c,
+            e,
+            vec![Event::PointerButton {
+                pos: p,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+    for _ in 0..3 {
+        frame(c, e, vec![])
+    }
+}
+fn menu_item(c: &Context, id: u64) -> Response {
+    c.read_response(Id::new(("remove-layer", id)))
+        .expect("the right-click menu should show the layer delete action")
+}
+#[test]
+fn context_delete_targets_clicked_row_and_undo_restores_it() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 2, "M10 20 L110 150");
+    e.pin(1, false);
+    e.solo = Some(1);
+    let before = svg(&e.art, &e.h.doc);
+    open_row_menu(&c, &mut e, pos2(1220., 241.));
+    assert!(Popup::is_any_open(&c));
+    assert_eq!(e.h.doc.active, 1);
+    let b = menu_item(&c, 2).rect.center();
+    click(&c, &mut e, b.x, b.y);
+    assert!(e.h.doc.get(2).is_err());
+    assert_eq!(e.h.doc.active, 1);
+    assert_eq!(e.solo, Some(1));
+    assert_eq!(e.selection.pinned, Some(1));
+    assert!(!Popup::is_any_open(&c));
+    shortcut(&c, &mut e, Key::Z, false);
+    assert!(svg(&e.art, &e.h.doc) == before);
+    shortcut(&c, &mut e, Key::Y, false);
+    assert!(e.h.doc.get(2).is_err());
+    assert!(e.h.doc.get(1).is_ok());
+}
+
+#[test]
+fn right_click_locked_layer_escape_and_delete_key_are_scoped() {
+    let (c, mut e) = setup();
+    e.h.doc.edit(2).unwrap().locked = true;
+    let before = svg(&e.art, &e.h.doc);
+    open_row_menu(&c, &mut e, pos2(1409., 241.));
+    let b = menu_item(&c, 2).rect.center();
+    click(&c, &mut e, b.x, b.y);
+    assert!(svg(&e.art, &e.h.doc) == before);
+    open_row_menu(&c, &mut e, pos2(1225., 241.));
+    key(&c, &mut e, Key::Delete);
+    assert!(svg(&e.art, &e.h.doc) == before);
+    key(&c, &mut e, Key::Escape);
+    assert!(!Popup::is_any_open(&c));
+    e.h.doc.edit(2).unwrap().locked = false;
+    open_row_menu(&c, &mut e, pos2(1125., 241.));
+    assert!(e.h.doc.get(2).unwrap().visible);
+    key(&c, &mut e, Key::Delete);
+    assert!(e.h.doc.get(2).is_err());
+    assert_eq!(e.h.doc.active, 1);
+    assert_eq!(e.h.rev, 2);
+}
+#[test]
+fn right_click_search_results_and_non_layer_rows() {
+    let (c, mut e) = setup();
+    for y in [172., 847.] {
+        open_row_menu(&c, &mut e, pos2(1205., y));
+        assert!(!Popup::is_any_open(&c));
+    }
+    let id = e.h.doc.layers.last().unwrap().id;
+    e.h.doc.edit(id).unwrap().name = "仅此一层".into();
+    e.filter = "仅此一层".into();
+    frame(&c, &mut e, vec![]);
+    open_row_menu(&c, &mut e, pos2(1170., 207.));
+    let p = menu_item(&c, id).rect.center();
+    click(&c, &mut e, p.x, p.y);
+    assert!(e.h.doc.get(id).is_err());
+    assert_eq!(e.h.doc.active, 1);
+    assert_eq!(e.filter, "仅此一层");
+}

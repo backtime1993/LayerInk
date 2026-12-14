@@ -327,11 +327,16 @@ impl Editor {
         }
     }
     pub fn delete(&mut self) {
+        self.delete_layer(self.h.doc.active)
+    }
+    pub fn delete_layer(&mut self, id: u64) {
         let d = self.h.doc.clone();
-        match self.h.doc.remove(d.active) {
+        match self.h.doc.remove(id) {
             Ok(()) => {
-                self.solo = None;
-                self.select(self.h.doc.active);
+                if d.active == id {
+                    self.solo = None;
+                    self.select(self.h.doc.active);
+                }
                 self.changed(d);
                 self.note("图层已删除    Ctrl+Z 撤销")
             }

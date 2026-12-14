@@ -32,6 +32,7 @@ impl Editor {
         if self.dialog()
             || self.drag.is_some()
             || self.selection.pending.is_some()
+            || Popup::is_any_open(c)
             || c.wants_keyboard_input()
         {
             return;
@@ -155,7 +156,7 @@ impl Editor {
                     ("双击图层", "放大到部件，按 F 查看全图"),
                     ("滚轮  /  空格拖动", "缩放或平移画布，按 1 回到实际像素"),
                     ("S  /  Tab", "独显当前层或在选层时隐藏彩线"),
-                    ("F2  /  Delete", "更改名称和分组，或删除图层"),
+                    ("F2  /  Delete", "更改名称和分组，或删除图层（也可右键）"),
                     ("[   ]", "调整笔宽或橡皮直径"),
                     ("Ctrl + Z  /  Y", "撤销或重做，变换时只调整本轮操作"),
                     ("Ctrl + S  /  E", "保存可编辑工程或导出可见画面"),
