@@ -1,4 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod annotations;
+mod caption;
+use annotations::Kind;
 mod canvas;
 #[cfg(test)]
 mod check;
@@ -20,6 +23,10 @@ impl Editor {
     fn keys(&mut self, c: &Context) {
         if self.transform.is_some() {
             self.transform_keys(c);
+            return;
+        }
+        if self.ann.draft.is_some() {
+            self.draft_keys(c);
             return;
         }
         if self.dialog()
@@ -57,7 +64,13 @@ impl Editor {
                 }
             } else {
                 match k {
-                    Key::T => self.start_transform(),
+                    Key::T => self.switch(Tool::Mark(Kind::Text)),
+                    Key::R => self.switch(Tool::Mark(Kind::Box)),
+                    Key::O => self.switch(Tool::Mark(Kind::Oval)),
+                    Key::L => self.switch(Tool::Mark(Kind::Line)),
+                    Key::A => self.switch(Tool::Mark(Kind::Arrow)),
+                    Key::P => self.switch(Tool::Mark(Kind::Pencil)),
+                    Key::M => self.switch(Tool::Mark(Kind::Marker)),
                     Key::V => self.switch(Tool::Pick),
                     Key::G => self.toggle_shade(),
                     Key::N => self.switch(Tool::New),
@@ -76,16 +89,37 @@ impl Editor {
                         self.show_lines = true;
                         self.filter.clear()
                     }
-                    Key::Tab => self.show_lines ^= true,
+                    Key::Tab => match self.mode {
+                        Tool::Mark(Kind::Box) => self.switch(Tool::Mark(Kind::Oval)),
+                        Tool::Mark(Kind::Oval) => self.switch(Tool::Mark(Kind::Box)),
+                        Tool::Mark(Kind::Line) => self.switch(Tool::Mark(Kind::Arrow)),
+                        Tool::Mark(Kind::Arrow) => self.switch(Tool::Mark(Kind::Line)),
+                        Tool::Mark(Kind::Blur) => self.switch(Tool::Mark(Kind::Mosaic)),
+                        Tool::Mark(Kind::Mosaic) => self.switch(Tool::Mark(Kind::Blur)),
+                        _ => self.show_lines ^= true,
+                    },
                     Key::Enter => self.focus(self.h.doc.active),
                     Key::OpenBracket | Key::CloseBracket => {
                         let f = if k == Key::OpenBracket { 0.82 } else { 1.22 };
-                        if self.mode == Tool::Erase {
+                        if let Tool::Mark(k) = self.mode {
+                            let s = self.ann.size(k);
+                            *s = match k {
+                                Kind::Text | Kind::Number => (*s * f).clamp(4., 512.),
+                                Kind::Mosaic | Kind::Blur | Kind::Marker => {
+                                    (*s * f).clamp(1., 350.)
+                                }
+                                _ => (*s * f).clamp(0.3, 48.),
+                            };
+                        } else if self.mode == Tool::Erase {
                             self.rubber = (self.rubber * f).clamp(1., 350.)
                         } else {
                             self.pen = (self.pen * f).clamp(0.3, 48.);
                             if self.mode != Tool::New
-                                && self.h.doc.selected().is_some_and(|l| !l.locked)
+                                && self
+                                    .h
+                                    .doc
+                                    .selected()
+                                    .is_some_and(|l| l.editable().is_ok() && !l.mark.filled())
                             {
                                 let old = self.h.doc.clone();
                                 self.h.doc.edit(old.active).unwrap().width = self.pen;
@@ -99,12 +133,20 @@ impl Editor {
         }
     }
     fn dialogs(&mut self, c: &Context) {
+        if self.ann.text.is_some() {
+            self.text_dialog(c);
+            return;
+        }
         if self.help {
             let response = Modal::new(Id::new("shortcuts")).show(c, |ui| {
                 ui.set_width(416.);
                 ui.heading("画拆分");
                 ui.add_space(10.);
                 for (key, desc) in [
+                    ("R / O / L / A", "矩形、椭圆、直线、箭头，Shift 约束"),
+                    ("P / M / T", "铅笔、马克笔、文字，双击可改文字"),
+                    ("折线", "逐点单击，双击或 Enter 完成，Esc 取消"),
+                    ("Tab", "切换矩形与椭圆、直线与箭头、两种滤镜"),
                     ("Ctrl + T", "自由变换，Enter 确认，Esc 取消"),
                     ("N", "新分件，靠近起点出现圆环时松手闭合"),
                     ("B  /  E", "修线或橡皮，只改选中图层"),
@@ -112,7 +154,7 @@ impl Editor {
                     ("G  /  Esc", "切换 75% 灰色遮罩，或解除聚焦"),
                     ("双击图层", "放大到部件，按 F 查看全图"),
                     ("滚轮  /  空格拖动", "缩放或平移画布，按 1 回到实际像素"),
-                    ("S  /  Tab", "独显当前层或临时隐藏所有彩线"),
+                    ("S  /  Tab", "独显当前层或在选层时隐藏彩线"),
                     ("F2  /  Delete", "更改名称和分组，或删除图层"),
                     ("[   ]", "调整笔宽或橡皮直径"),
                     ("Ctrl + Z  /  Y", "撤销或重做，Agent 每一批算一步"),
@@ -230,6 +272,11 @@ impl eframe::App for Editor {
             self.first = false
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            if self.ann.text.is_some() || self.ann.draft.is_some() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.note("请先完成标注或按 Esc 取消");
+                return;
+            }
             if self.transform.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.note("请先确定或取消自由变换");
@@ -249,6 +296,7 @@ impl eframe::App for Editor {
         }
         if !self.dialog()
             && self.transform.is_none()
+            && self.ann.draft.is_none()
             && self.drag.is_none()
             && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
         {

@@ -12,6 +12,7 @@ use std::{
 };
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
+    Mark(crate::annotations::Kind),
     Pick,
     New,
     Pen,
@@ -30,6 +31,7 @@ pub struct Drag {
     pub id: u64,
 }
 pub struct Editor {
+    pub ann: crate::annotations::Annotations,
     pub transform: Option<crate::transform::Transform>,
     pub selection: crate::selection::Selection,
     pub h: History,
@@ -126,6 +128,7 @@ impl Editor {
             TextureOptions::LINEAR,
         );
         let mut s = Self {
+            ann: Default::default(),
             transform: None,
             selection: Default::default(),
             h,
@@ -169,6 +172,9 @@ impl Editor {
             help: false,
         };
         s.reset(c, p.ready);
+        if qa && std::env::args().any(|s| s == "--qa-tools") {
+            s.switch(Tool::Mark(crate::annotations::Kind::Arrow))
+        }
         if qa
             && let Some(id) =
                 std::env::args().find_map(|a| a.strip_prefix("--qa-pick=")?.parse().ok())
@@ -185,6 +191,21 @@ impl Editor {
         c: &Context,
         ready: Option<mpsc::Receiver<Result<ColorImage, String>>>,
     ) {
+        self.ann = Default::default();
+        self.ann.next = self
+            .h
+            .doc
+            .layers
+            .iter()
+            .filter_map(|l| {
+                if let layerink::markup::Mark::Number(n) = l.mark {
+                    Some(n.saturating_add(1).min(9999))
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(1);
         self.img = None;
         self.transform = None;
         self.selection = Default::default();
@@ -486,6 +507,8 @@ impl Editor {
             "apply" | "undo" | "redo" | "save" | "focus" | "pick" | "unpin" => {
                 ensure!(
                     self.transform.is_none()
+                        && self.ann.text.is_none()
+                        && self.ann.draft.is_none()
                         && self.drag.is_none()
                         && self.selection.pending.is_none()
                         && self.width_start.is_none()

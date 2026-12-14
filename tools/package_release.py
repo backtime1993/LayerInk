@@ -10,7 +10,7 @@ SKILL_FILES = ("SKILL.md", "agents/openai.yaml", "scripts/annotate.py",
                "references/parts.md", "references/workflow.md")
 PUBLIC_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.txt", "Agent使用说明.md",
                 "agent_sdk.py", "examples/fox.png", "examples/fox.svg", "examples/parts.json",
-                "docs/preview.png", "docs/transform.png")
+                "docs/preview.png", "docs/transform.png", "docs/annotations.png")
 
 
 def release(name, folder, files):

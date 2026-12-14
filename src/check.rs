@@ -137,7 +137,21 @@ fn transform_cancel_locks_and_curve_preservation() {
     assert!(e.transform.is_none());
     e.h.doc.edit(1).unwrap().visible = true;
     let original = svg(&e.art, &e.h.doc);
-    key(&c, &mut e, Key::T);
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 920.))),
+        modifiers: ctrl,
+        events: vec![Event::Key {
+            key: Key::T,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl,
+        }],
+        ..Default::default()
+    };
+    let _ = c.run(raw, |cx| e.keys(cx));
+    assert!(e.transform.is_some());
     key(&c, &mut e, Key::ArrowRight);
     assert_eq!(e.transform.as_ref().unwrap().pose.offset.x, 1.);
     key(&c, &mut e, Key::Escape);
@@ -261,7 +275,7 @@ fn attach_path(e: &mut Editor, id: u64, path: &str) {
     l.lines = std::sync::Arc::new(layerink::model::parse_d(path, 1., Pos2::ZERO).unwrap());
 }
 fn canvas_point(e: &Editor, q: Pos2) -> Pos2 {
-    pos2(1440. * (1. - 0.235) * 0.5, 108. + (920. - 147.) * 0.5) + (q - e.pivot) * e.zoom
+    pos2(1440. * (1. - 0.235) * 0.5, 149. + (920. - 188.) * 0.5) + (q - e.pivot) * e.zoom
 }
 #[test]
 fn canvas_pin_reveals_exact_row_and_keeps_document_clean() {
@@ -608,4 +622,210 @@ fn ui_perf() {
     e.h.doc = d;
     e.begin_line(Tool::Erase, pos2(610., 515.));
     assert!(e.drag.is_none());
+}
+
+#[test]
+fn annotation_buttons_draw_independent_layers_and_roundtrip() {
+    use layerink::markup::Mark;
+    let (c, mut e) = setup();
+    let n = e.h.doc.layers.len();
+    let mut initial = e.h.doc.clone();
+    let a = canvas_point(&e, pos2(35., 50.));
+    let b = canvas_point(&e, pos2(185., 135.));
+    for (i, k) in [
+        Kind::Box,
+        Kind::Oval,
+        Kind::Line,
+        Kind::Poly,
+        Kind::Arrow,
+        Kind::Pencil,
+        Kind::Marker,
+        Kind::Mosaic,
+        Kind::Blur,
+        Kind::Text,
+        Kind::Number,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x =
+            273. + i as f32 * 38. + if i >= 5 { 10. } else { 0. } + if i >= 9 { 10. } else { 0. };
+        click(&c, &mut e, x, 82.);
+        assert_eq!(e.mode, Tool::Mark(k));
+        match k {
+            Kind::Poly => {
+                click(&c, &mut e, a.x, a.y);
+                click(&c, &mut e, b.x, a.y);
+                click(&c, &mut e, b.x, b.y);
+                key(&c, &mut e, Key::Enter);
+                assert_eq!(e.h.doc.selected().unwrap().lines[0].points.len(), 3);
+            }
+            Kind::Text => {
+                click(&c, &mut e, a.x, a.y);
+                frame(&c, &mut e, vec![]);
+                frame(
+                    &c,
+                    &mut e,
+                    vec![Event::Text("刘海 & <A> \"示例\"\n测试".into())],
+                );
+                e.apply_text();
+                assert!(e.ann.text.is_none());
+            }
+            Kind::Number => click(&c, &mut e, b.x, b.y),
+            _ => transform_drag(&c, &mut e, a, b),
+        }
+        frame(&c, &mut e, vec![]);
+        let l = e.h.doc.selected().unwrap();
+        assert_eq!(e.h.doc.layers.len(), n + i + 1, "{k:?}");
+        assert_eq!(l.group, "标注");
+        assert!(l.bounds().is_finite());
+        assert!(match k {
+            Kind::Text => matches!(l.mark, Mark::Text { .. }),
+            Kind::Arrow => l.mark == Mark::Solid,
+            Kind::Number => l.mark == Mark::Number(1),
+            Kind::Marker => l.mark == Mark::Marker,
+            Kind::Mosaic | Kind::Blur => l.mark.filter(),
+            _ => l.mark == Mark::Stroke,
+        });
+    }
+    let encoded = svg(&e.art, &e.h.doc);
+    let reopened = parse(&encoded).unwrap();
+    assert_eq!(reopened.doc.layers.len(), n + 11);
+    for (before, after) in e.h.doc.layers.iter().zip(&reopened.doc.layers) {
+        assert_eq!(before.mark, after.mark);
+        assert_eq!(before.lines.len(), after.lines.len());
+    }
+    for _ in 0..11 {
+        e.undo(false)
+    }
+    // Layer IDs are intentionally never reused, even when undoing all marks.
+    assert_eq!(initial.next + 11, e.h.doc.next);
+    initial.next = e.h.doc.next;
+    assert!(svg(&e.art, &initial) == svg(&e.art, &e.h.doc));
+    assert!(!e.h.dirty());
+    for _ in 0..11 {
+        e.undo(true)
+    }
+    assert!(encoded == svg(&e.art, &e.h.doc));
+}
+
+#[test]
+fn caption_reedit_after_transform_preserves_basis_and_lock() {
+    use layerink::markup::Mark;
+    let (c, mut e) = setup();
+    key(&c, &mut e, Key::T);
+    assert_eq!(e.mode, Tool::Mark(Kind::Text));
+    let p = canvas_point(&e, pos2(48., 54.));
+    click(&c, &mut e, p.x, p.y);
+    frame(&c, &mut e, vec![]);
+    frame(&c, &mut e, vec![Event::Text("直线".into())]);
+    e.apply_text();
+    let id = e.h.doc.active;
+    e.start_transform();
+    e.transform.as_mut().unwrap().pose.angle = 0.45;
+    e.finish_transform(true);
+    let l = e.h.doc.get(id).unwrap();
+    let b = l.bounds();
+    let Mark::Text { basis, .. } = l.mark else {
+        panic!()
+    };
+    assert_ne!(basis[0][1], basis[1][1]);
+    let p = canvas_point(&e, b.center());
+    click(&c, &mut e, p.x, p.y);
+    assert!(e.ann.text.is_some());
+    e.apply_text();
+    let l = e.h.doc.get(id).unwrap();
+    assert!((l.bounds().size() - b.size()).length() < 0.01);
+    e.h.doc.edit(id).unwrap().locked = true;
+    e.begin_text(b.center(), Some(id));
+    assert!(e.ann.text.is_none());
+}
+#[test]
+fn filled_shape_export_cancel_and_brush_effects() {
+    use layerink::{markup::*, model::*};
+    let (c, mut e) = setup();
+    key(&c, &mut e, Key::R);
+    let a = canvas_point(&e, pos2(32., 50.));
+    let b = canvas_point(&e, pos2(196., 190.));
+    click(&c, &mut e, 365., 127.);
+    assert!(e.ann.fill);
+    transform_drag(&c, &mut e, a, b);
+    let id = e.h.doc.active;
+    let ink = e.ann.ink;
+    assert_eq!(e.h.doc.selected().unwrap().mark, Mark::Solid);
+    assert_eq!(selection::hits(&e.h.doc, pos2(102., 104.), 1., None)[0], id);
+    let path = std::env::temp_dir().join(format!("layerink-check-{}.png", std::process::id()));
+    export(&path, &e.art, &e.h.doc).unwrap();
+    let out = image::open(&path).unwrap().into_rgba8();
+    assert_eq!(&out.get_pixel(100, 110).0[..3], &ink.to_be_bytes()[1..]);
+    std::fs::remove_file(path).unwrap();
+    key(&c, &mut e, Key::A);
+    frame(&c, &mut e, vec![Event::PointerMoved(a)]);
+    frame(&c, &mut e, vec![press(a, true), Event::PointerMoved(b)]);
+    key(&c, &mut e, Key::Escape);
+    frame(&c, &mut e, vec![press(b, false)]);
+    assert_eq!(e.h.doc.active, id);
+    assert_eq!(e.h.rev, 2);
+    let mut source = Source::default();
+    for k in [Kind::Mosaic, Kind::Blur] {
+        e.ann.region = false;
+        e.switch(Tool::Mark(k));
+        transform_drag(&c, &mut e, a, b);
+        let l = e.h.doc.selected().unwrap();
+        assert!(matches!(l.mark, Mark::Filter { area: false, .. }));
+        let patch = patch(l, &e.art, &mut source, 1.).unwrap().unwrap();
+        assert!(patch.pixels.pixels().iter().any(|p| p.alpha() > 0));
+        assert_eq!(patch.pixels.pixels()[0].alpha(), 0);
+    }
+    let mut ink_layer = Layer::new(999, "标注", "高亮", ink, 12.);
+    ink_layer.lines = vec![Line::new(vec![pos2(20., 20.), pos2(90., 80.)])].into();
+    ink_layer.mark = Mark::Marker;
+    let m = patch(&ink_layer, &e.art, &mut source, 1.).unwrap().unwrap();
+    assert_eq!(m.pixels.pixels().iter().map(|p| p.alpha()).max(), Some(104));
+}
+
+#[test]
+fn constraints_and_arrow_styles() {
+    let (_, mut e) = setup();
+    let a = pos2(25., 25.);
+    let b = pos2(150., 112.);
+    for k in [Kind::Box, Kind::Oval, Kind::Line, Kind::Arrow] {
+        e.switch(Tool::Mark(k));
+        e.start_mark(k, a, false);
+        e.ann.update(b, true, 1.);
+        e.finish_mark();
+        let r = e.h.doc.selected().unwrap().bounds();
+        assert!((r.width() - r.height()).abs() < 0.1, "{k:?} {r:?}")
+    }
+    for style in [1, 2] {
+        e.ann.arrow = style;
+        e.start_mark(Kind::Arrow, a, false);
+        e.ann.update(b, false, 1.);
+        e.finish_mark();
+        assert_eq!(e.h.doc.selected().unwrap().lines.len(), style)
+    }
+}
+
+#[test]
+fn tab_pairing_and_double_click_finish() {
+    let (c, mut e) = setup();
+    for (a, b) in [
+        (Kind::Line, Kind::Arrow),
+        (Kind::Box, Kind::Oval),
+        (Kind::Mosaic, Kind::Blur),
+    ] {
+        e.switch(Tool::Mark(a));
+        key(&c, &mut e, Key::Tab);
+        assert_eq!(e.mode, Tool::Mark(b));
+        key(&c, &mut e, Key::Tab);
+        assert_eq!(e.mode, Tool::Mark(a));
+        assert!(e.show_lines);
+    }
+    e.switch(Tool::Mark(Kind::Poly));
+    click(&c, &mut e, 417., 372.);
+    click(&c, &mut e, 572., 400.);
+    click(&c, &mut e, 572., 400.);
+    assert!(e.ann.draft.is_none());
+    assert_eq!(e.h.doc.selected().unwrap().lines[0].points.len(), 2);
+    assert_eq!(e.h.rev, 2);
 }

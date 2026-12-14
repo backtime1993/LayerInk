@@ -137,6 +137,7 @@ pub struct Layer {
     pub locked: bool,
     pub color: u32,
     pub width: f32,
+    pub mark: crate::markup::Mark,
     pub lines: Arc<Vec<Line>>,
 }
 impl Layer {
@@ -149,6 +150,7 @@ impl Layer {
             locked: false,
             color,
             width,
+            mark: Default::default(),
             lines: Arc::default(),
         }
     }

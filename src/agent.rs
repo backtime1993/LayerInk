@@ -121,8 +121,13 @@ pub fn apply(d: &Doc, v: &V) -> Result<Doc> {
                     l.editable()?;
                     ensure!(o.d.is_some() || points.is_some(), "请提供 d 或 points")
                 }
+                ensure!(
+                    o.op != "draw" || !l.mark.filled(),
+                    "实心标注请使用 replace 整体替换"
+                );
                 ensure!(!(o.d.is_some() && points.is_some()), "坐标与路径二选一");
                 if o.op == "replace" {
+                    l.mark = Default::default();
                     l.lines = Arc::default()
                 }
                 if let Some(s) = o.d {
@@ -134,6 +139,7 @@ pub fn apply(d: &Doc, v: &V) -> Result<Doc> {
             }
             "erase" => {
                 l.editable()?;
+                ensure!(!l.mark.filled(), "实心标注请整层删除");
                 let p = points.context("缺少擦除坐标")?;
                 let r = o.radius.context("缺少半径")?;
                 ensure!((0.1..=1000.).contains(&r) && p.len() < 8000, "擦除参数超限");
@@ -146,6 +152,7 @@ pub fn apply(d: &Doc, v: &V) -> Result<Doc> {
                 l.editable()?;
                 let delta = egui::vec2(o.dx.unwrap_or(0.), o.dy.unwrap_or(0.));
                 ensure!(delta.length() < 100000., "移动范围错误");
+                l.mark.map(|p| p + delta);
                 for q in Arc::make_mut(&mut l.lines) {
                     q.raw = None;
                     for p in &mut q.points {
@@ -175,7 +182,7 @@ pub fn apply(d: &Doc, v: &V) -> Result<Doc> {
 }
 pub fn describe(d: &Doc, art: &Art, path: &Path, details: bool, only: Option<u64>) -> V {
     let layers=d.layers.iter().filter(|a|only.is_none()||only==Some(a.id)).map(|a|{
- let b=a.bounds();let mut val=json!({"id":a.id,"group":a.group,"name":a.name,"color":hex(a.color),"width":a.width,"visible":a.visible,"locked":a.locked,"lines":a.lines.len(),"box":if b.is_finite(){Some([b.left(),b.top(),b.right(),b.bottom()])}else{None}});
+ let b=a.bounds();let mut val=json!({"id":a.id,"group":a.group,"name":a.name,"color":hex(a.color),"width":a.width,"visible":a.visible,"locked":a.locked,"mark":a.mark,"lines":a.lines.len(),"box":if b.is_finite(){Some([b.left(),b.top(),b.right(),b.bottom()])}else{None}});
  if details{val["paths"]=json!(a.lines.iter().map(Line::path).collect::<Vec<_>>())} val
  }).collect::<Vec<_>>();
     json!({"path":path,"size":[art.w,art.h],"count":d.layers.len(),"next":d.next,"active":d.active,"background":d.bg,"layers":layers})

@@ -318,6 +318,8 @@ impl Transform {
 impl Editor {
     pub fn start_transform(&mut self) {
         if self.transform.is_some()
+            || self.ann.draft.is_some()
+            || self.ann.text.is_some()
             || self.drag.is_some()
             || self.width_start.is_some()
             || self.selection.pending.is_some()
@@ -374,7 +376,9 @@ impl Editor {
             return;
         };
         let old = self.h.doc.clone();
-        self.h.doc.edit(id).unwrap().lines = Arc::new(lines);
+        let target = self.h.doc.edit(id).unwrap();
+        target.mark.map(|p| tx.pose.point(tx.center, p));
+        target.lines = Arc::new(lines);
         self.changed(old);
     }
     pub fn transform_keys(&mut self, c: &Context) {

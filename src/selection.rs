@@ -34,6 +34,27 @@ struct Matte {
 }
 
 fn distance_sq(l: &Layer, q: P) -> f32 {
+    if l.mark.filled() && l.bounds().contains(q) {
+        if matches!(
+            l.mark,
+            layerink::markup::Mark::Text { .. } | layerink::markup::Mark::Number(_)
+        ) {
+            return 0.;
+        }
+        let mut inside = false;
+        for line in l.lines.iter() {
+            for ab in line.points.windows(2) {
+                let (a, b) = (ab[0], ab[1]);
+                if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x
+                {
+                    inside = !inside
+                }
+            }
+        }
+        if inside {
+            return 0.;
+        }
+    }
     let mut best = f32::INFINITY;
     for stroke in l.lines.iter() {
         if let Some(v) = stroke.points.first() {

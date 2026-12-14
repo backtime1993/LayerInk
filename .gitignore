@@ -36,3 +36,4 @@ __pycache__/
 !examples/fox.svg
 !docs/preview.png
 !docs/transform.png
+!docs/annotations.png

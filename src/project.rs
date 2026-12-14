@@ -1,4 +1,7 @@
-use crate::model::*;
+use crate::{
+    markup::{Mark, Source, patch},
+    model::*,
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use image::ImageReader;
@@ -134,6 +137,10 @@ pub fn parse(xml: &str) -> Result<Project> {
                 attr(n, "stroke-width").unwrap_or("4").parse()?,
             );
             ensure!((0.05..=500.).contains(&l.width), "线宽无效");
+            if let Some(data) = attr(n, "data-mark") {
+                l.mark = serde_json::from_str(data)?;
+                l.mark.validate()?;
+            }
             l.visible = visible(n);
             l.locked = attr(n, "data-locked") == Some("1");
             for d in n
@@ -277,6 +284,7 @@ pub fn svg(a: &Art, d: &Doc) -> String {
     );
     B64.encode_string(a.bytes.as_slice(), &mut s);
     s.push_str("\"/></g>\n");
+    let mut source = Source::default();
     let mut folder = String::new();
     for l in d.layers.iter().rev() {
         if folder != l.group {
@@ -294,7 +302,7 @@ pub fn svg(a: &Art, d: &Doc) -> String {
         }
         let _ = writeln!(
             s,
-            r#"<g id="part-{}" data-key="{}" data-locked="{}" data-folder="{}" inkscape:groupmode="layer" inkscape:label="{}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{}>"#,
+            r#"<g id="part-{}" data-key="{}" data-locked="{}" data-folder="{}" inkscape:groupmode="layer" inkscape:label="{}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{}{}>"#,
             l.id,
             l.id,
             l.locked as u8,
@@ -302,10 +310,53 @@ pub fn svg(a: &Art, d: &Doc) -> String {
             esc(&l.name),
             hex(l.color),
             l.width,
+            if l.mark == Mark::Stroke {
+                String::new()
+            } else {
+                format!(
+                    " data-mark=\"{}\"",
+                    esc(&serde_json::to_string(&l.mark).unwrap())
+                )
+            },
             if l.visible { "" } else { " display=\"none\"" }
         );
-        for line in l.lines.iter() {
-            let _ = writeln!(s, "<path d=\"{}\"/>", esc(&line.path()));
+        if l.mark.filter() {
+            if let Ok(Some(p)) = patch(l, a, &mut source, 1.)
+                && let Ok(bytes) = p.pixels.encode_png()
+            {
+                let _ = write!(
+                    s,
+                    r#"<image x="{}" y="{}" width="{}" height="{}" xlink:href="data:image/png;base64,"#,
+                    p.bounds.left(),
+                    p.bounds.top(),
+                    p.pixels.width(),
+                    p.pixels.height()
+                );
+                B64.encode_string(&bytes, &mut s);
+                s.push_str("\"/>\n");
+            }
+            for line in l.lines.iter() {
+                let _ = writeln!(s, "<path display=\"none\" d=\"{}\"/>", esc(&line.path()));
+            }
+        } else if l.mark.filled() && !l.lines.is_empty() {
+            let _ = write!(
+                s,
+                r#"<path stroke="none" fill="{}" fill-rule="evenodd" d=""#,
+                hex(l.color)
+            );
+            for line in l.lines.iter() {
+                s.push_str(&esc(&line.path()))
+            }
+            s.push_str("\"/>\n");
+        } else {
+            let opacity = if l.mark == Mark::Marker {
+                " stroke-opacity=\"0.408\""
+            } else {
+                ""
+            };
+            for line in l.lines.iter() {
+                let _ = writeln!(s, "<path{} d=\"{}\"/>", opacity, esc(&line.path()));
+            }
         }
         s.push_str("</g>\n")
     }
@@ -405,7 +456,21 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
     } else {
         Pixmap::new(a.w, a.h).context("内存不足")?
     };
+    let mut source = Source::default();
     for l in d.layers.iter().rev().filter(|l| l.visible) {
+        if l.mark != Mark::Stroke {
+            if let Some(overlay) = patch(l, a, &mut source, 1.)? {
+                pix.draw_pixmap(
+                    overlay.bounds.left() as i32,
+                    overlay.bounds.top() as i32,
+                    overlay.pixels.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+            continue;
+        }
         let mut paint = Paint::default();
         paint.set_color_rgba8(
             (l.color >> 16) as u8,

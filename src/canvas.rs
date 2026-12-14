@@ -1,4 +1,4 @@
-use crate::{editor::*, outline::*, selection::*, style::*};
+use crate::{annotations::Kind, editor::*, outline::*, selection::*, style::*};
 use egui::*;
 use layerink::model::*;
 use std::sync::Arc;
@@ -28,6 +28,10 @@ impl Editor {
         };
         if let Err(e) = l.editable() {
             self.note(e.to_string());
+            return;
+        }
+        if l.mark.filled() || mode == Tool::Pen && l.mark != layerink::markup::Mark::Stroke {
+            self.note("请使用选择工具移动标注，按 Delete 整层删除");
             return;
         }
         self.show_lines = true;
@@ -112,8 +116,11 @@ impl Editor {
         let hover = resp.hovered() && !self.dialog();
         let mid = r.center();
         let transforming = self.transform.is_some();
+        let poly = self.mode == Tool::Mark(Kind::Poly);
+        let marking = self.ann.draft.is_some() && !poly;
         let can_pan = self.transform.as_ref().is_none_or(|tx| !tx.dragging());
         if hover
+            && !marking
             && can_pan
             && self.selection.pending.is_none()
             && self.drag.is_none()
@@ -124,6 +131,7 @@ impl Editor {
             self.pivot += (mouse - mid) * (1. / s - 1. / self.zoom);
         }
         if !self.dialog()
+            && !marking
             && can_pan
             && self.selection.pending.is_none()
             && self.drag.is_none()
@@ -144,7 +152,11 @@ impl Editor {
             }
         }
         let selectable = |q: P| !transforming && hover && area.contains(q) && r.contains(q) && !pan;
-        if open || self.drag.is_some() || self.selection.pending.is_some() {
+        if open
+            || self.ann.draft.is_some()
+            || self.drag.is_some()
+            || self.selection.pending.is_some()
+        {
             for event in c.input(|i| i.events.clone()) {
                 match event {
                     Event::PointerButton {
@@ -156,6 +168,11 @@ impl Editor {
                     } if selectable(pos) && !escape && self.drag.is_none() => {
                         let pt = to_world(pos);
                         let pick = self.mode == Tool::Pick || alt || modifiers.alt;
+                        if !pick && let Tool::Mark(k) = self.mode {
+                            self.start_mark(k, pt, shift || modifiers.shift);
+                            c.request_repaint();
+                            continue;
+                        }
                         let target = if self.show_lines && (pick || self.mode != Tool::Pan) {
                             choose(
                                 &hits(&self.h.doc, pt, zoom, self.solo),
@@ -197,6 +214,16 @@ impl Editor {
                     } => {
                         let released = matches!(event, Event::PointerButton { .. });
                         let mut pos = bounds.clamp(to_world(m));
+                        if self.ann.draft.is_some() {
+                            if !poly || selectable(m) {
+                                self.ann.update(pos, shift, zoom)
+                            }
+                            if released && !poly {
+                                self.finish_mark()
+                            }
+                            c.request_repaint();
+                            continue;
+                        }
                         if let Some(pending) = &mut self.selection.pending {
                             if pos.distance(pending.start) * zoom > 3. {
                                 let pending = self.selection.pending.take().unwrap();
@@ -233,6 +260,12 @@ impl Editor {
                 }
             }
         }
+        if escape {
+            self.ann.draft = None
+        }
+        if !down && self.ann.draft.is_some() && !poly {
+            self.finish_mark()
+        }
         if !down || escape {
             self.selection.pending = None;
             self.end_line(escape)
@@ -251,7 +284,16 @@ impl Editor {
             && let Some(id) = hovered
             && self.picked() == Some(id)
         {
-            self.focus(id);
+            if self
+                .h
+                .doc
+                .get(id)
+                .is_ok_and(|l| matches!(l.mark, layerink::markup::Mark::Text { .. }))
+            {
+                self.begin_text(P::ZERO, Some(id))
+            } else {
+                self.focus(id)
+            }
             c.request_repaint();
         }
         let draw = p.with_clip_rect(r.intersect(area));
@@ -277,6 +319,7 @@ impl Editor {
                     }
                 }
             }
+            self.ann.cache.prune(&self.h.doc);
             if self.show_lines {
                 let focus = self.focused_id();
                 let pin = self.picked();
@@ -307,8 +350,9 @@ impl Editor {
                     {
                         continue;
                     }
-                    stroke_layer(
+                    self.ann.cache.draw(
                         &draw,
+                        &self.art,
                         l,
                         origin,
                         zoom,
@@ -320,14 +364,35 @@ impl Editor {
                 if let Some(id) = hovered.filter(|id| Some(*id) != pin)
                     && let Ok(l) = self.h.doc.get(id)
                 {
-                    stroke_layer(&draw, l, origin, zoom, false, true, focus.is_some())
+                    self.ann.cache.draw(
+                        &draw,
+                        &self.art,
+                        l,
+                        origin,
+                        zoom,
+                        false,
+                        true,
+                        focus.is_some(),
+                    )
                 }
                 if let Some(id) = pin
                     && let Some(l) = selected(id)
                 {
-                    stroke_layer(&draw, l, origin, zoom, true, hovered == pin, false)
+                    self.ann.cache.draw(
+                        &draw,
+                        &self.art,
+                        l,
+                        origin,
+                        zoom,
+                        true,
+                        hovered == pin,
+                        false,
+                    )
                 }
             }
+        }
+        if self.ann.draft.is_some() {
+            self.draw_draft(&draw, origin, zoom)
         }
         if let Some(g) = &self.drag
             && g.mode != Tool::Erase
@@ -374,6 +439,32 @@ impl Editor {
                 }
             } else if area.contains(mouse) {
                 c.set_cursor_icon(CursorIcon::Crosshair);
+                if let Tool::Mark(k) = self.mode {
+                    if k == Kind::Text {
+                        c.set_cursor_icon(CursorIcon::Text)
+                    }
+                    if self.ann.free(k) || k == Kind::Number {
+                        let size = *self.ann.size(k);
+                        p.circle_stroke(
+                            mouse,
+                            size * zoom * 0.5 + 1.,
+                            Stroke::new(1.5_f32, Color32::from_black_alpha(150)),
+                        );
+                        p.circle_stroke(
+                            mouse,
+                            size * zoom * 0.5,
+                            Stroke::new(
+                                1.3_f32,
+                                if k.effect() {
+                                    W
+                                } else {
+                                    color(self.ann.color(k))
+                                },
+                            ),
+                        );
+                    }
+                    return;
+                }
                 let rad = if self.mode == Tool::Erase {
                     self.rubber
                 } else {
