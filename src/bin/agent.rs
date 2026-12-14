@@ -1,3 +1,5 @@
+#[path = "mcp/mod.rs"]
+mod mcp;
 use anyhow::{Context, Result, bail, ensure};
 use layerink::{agent::*, project::*};
 use serde_json::{Value as V, json};
@@ -14,6 +16,7 @@ fn run() -> Result<V> {
     }
     if command == "help" {
         return Ok(json!([
+            "mcp [--read-only]",
             "sessions",
             "live SESSION REQUEST.json",
             "inspect SOURCE [ID]",
@@ -53,6 +56,22 @@ fn run() -> Result<V> {
     Ok(json!({"ok":true,"path":dest,"count":p.doc.layers.len()}))
 }
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("mcp") {
+        let read_only = match (args.next().as_deref(), args.next()) {
+            (None, None) => false,
+            (Some("--read-only"), None) => true,
+            _ => {
+                eprintln!("mcp [--read-only]");
+                std::process::exit(2)
+            }
+        };
+        if let Err(e) = mcp::serve(read_only) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     match run() {
         Ok(v) => {
             println!("{}", v);

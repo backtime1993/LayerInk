@@ -456,15 +456,33 @@ pub fn thumbnail(a: &mut Art) -> Result<()> {
     Ok(())
 }
 pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
+    // Keep unmarked, partially transparent pixels exact when saving the background.
+    if d.bg && !d.layers.iter().any(|l| l.visible && !l.lines.is_empty()) {
+        image::load_from_memory(&a.bytes)?.save_with_format(p, image::ImageFormat::Png)?;
+    } else {
+        render(a, d, a.w, a.h)?.save_png(p)?;
+    }
+    Ok(())
+}
+
+/// The same visible layers as PNG export, reduced in memory for the Agent.
+pub fn preview(a: &Art, d: &Doc) -> Result<String> {
+    let max = a.w.max(a.h) as u64;
+    let dim = |n: u32| ((n as u64 * max.min(1600) + max / 2) / max).max(1) as u32;
+    let bytes = render(a, d, dim(a.w), dim(a.h))?.encode_png()?;
+    Ok(B64.encode(bytes))
+}
+
+fn render(a: &Art, d: &Doc, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
     use tiny_skia::*;
+    let tr = Transform::from_scale(w as f32 / a.w as f32, h as f32 / a.h as f32);
     let mut pix = if d.bg {
         let image = image::load_from_memory(&a.bytes)?;
-        // With only the background visible avoid a lossy premultiply/unpremultiply
-        // round trip on partially transparent pixels.
-        if !d.layers.iter().any(|l| l.visible && !l.lines.is_empty()) {
-            image.save_with_format(p, image::ImageFormat::Png)?;
-            return Ok(());
-        }
+        let image = if (w, h) == (a.w, a.h) {
+            image
+        } else {
+            image.thumbnail_exact(w, h)
+        };
         let mut bytes = image.into_rgba8().into_raw();
         for c in bytes.chunks_exact_mut(4) {
             if c[3] != 255 {
@@ -473,9 +491,9 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
                 }
             }
         }
-        Pixmap::from_vec(bytes, IntSize::from_wh(a.w, a.h).unwrap()).context("底图")?
+        Pixmap::from_vec(bytes, IntSize::from_wh(w, h).unwrap()).context("底图")?
     } else {
-        Pixmap::new(a.w, a.h).context("内存不足")?
+        Pixmap::new(w, h).context("内存不足")?
     };
     let mut source = Source::default();
     for l in d.layers.iter().rev().filter(|l| l.visible) {
@@ -486,7 +504,7 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
                     overlay.bounds.top() as i32,
                     overlay.pixels.as_ref(),
                     &PixmapPaint::default(),
-                    Transform::identity(),
+                    tr,
                     None,
                 );
             }
@@ -516,13 +534,12 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
                     path.line_to(b.x, b.y)
                 }
                 if let Some(q) = path.finish() {
-                    pix.stroke_path(&q, &paint, &stroke, Transform::identity(), None)
+                    pix.stroke_path(&q, &paint, &stroke, tr, None)
                 }
             }
         }
     }
-    pix.save_png(p)?;
-    Ok(())
+    Ok(pix)
 }
 pub fn path_root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")

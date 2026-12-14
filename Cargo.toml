@@ -1,6 +1,6 @@
 [package]
 name = "layerink"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "Lightweight Windows editor for per-part vector annotations on character art"
 license = "MIT"

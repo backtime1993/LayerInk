@@ -5,6 +5,34 @@ fn sample() -> PathBuf {
     PathBuf::from("assets/demo.svg")
 }
 #[test]
+fn preview_scales_overlays_and_ignores_hidden_layers() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut p = load(std::path::Path::new("assets/mark.png")).unwrap();
+    p.art.w = 3200;
+    p.art.h = 900;
+    p.doc.bg = false;
+    let id = p.doc.add("sample", "solid", 0xff0000, 4.);
+    let l = p.doc.edit(id).unwrap();
+    l.mark = layerink::markup::Mark::Solid;
+    l.lines = std::sync::Arc::new(
+        parse_d("M2200 100 L2400 100 L2400 300 L2200 300 Z", 1., P::ZERO).unwrap(),
+    );
+    let id = p.doc.add("sample", "stroke", 0x00ff00, 12.);
+    let l = p.doc.edit(id).unwrap();
+    l.lines = std::sync::Arc::new(parse_d("M1800 200 L2000 200", 1., P::ZERO).unwrap());
+    let render = |d: &Doc| {
+        let png = STANDARD.decode(preview(&p.art, d).unwrap()).unwrap();
+        image::load_from_memory(&png).unwrap().to_rgba8()
+    };
+    let pix = render(&p.doc);
+    assert_eq!(pix.dimensions(), (1600, 450));
+    assert_eq!(pix.get_pixel(1150, 100).0, [255, 0, 0, 255]);
+    assert_eq!(pix.get_pixel(950, 100).0, [0, 255, 0, 255]);
+    p.doc.edit(id).unwrap().visible = false;
+    assert_eq!(render(&p.doc).get_pixel(950, 100).0, [0; 4]);
+}
+
+#[test]
 fn eraser_intersections_only() {
     let mut l = Layer::new(1, "组", "测试", 0xff, 2.);
     l.lines = std::sync::Arc::new(parse_d("M0 10L120 10M1 40Q2 20 4 30", 1., P::ZERO).unwrap());

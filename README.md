@@ -2,7 +2,7 @@
 
 轻量的 Windows 彩线分层工具。一个部件一层，点线就能选中、修改或单独查看。
 
-[下载 Windows x64 便携版](https://github.com/backtime1993/LayerInk/releases/latest/download/LayerInk-Windows-x64.zip)　·　[下载 Skill](https://github.com/backtime1993/LayerInk/releases/latest/download/layerink-split.zip)　·　[接入 Agent](Agent使用说明.md)
+[下载 Windows x64 便携版](https://github.com/backtime1993/LayerInk/releases/latest/download/LayerInk-Windows-x64.zip)　·　[下载 Skill](https://github.com/backtime1993/LayerInk/releases/latest/download/layerink-split.zip)　·　[接入 MCP](Agent使用说明.md)
 
 ![层绘里的 25 层小狐狸示例](docs/preview.png)
 
@@ -13,6 +13,8 @@
 3. 按 Ctrl + S 保存可编辑 SVG，按 Ctrl + E 导出可见内容为 PNG。再次保存会保留一份滚动回退。
 
 ## 让 Agent 建议部件
+
+按[接入说明](Agent使用说明.md)配置随助手提供的 MCP。可选只读模式，无需另装服务。
 
 点右侧「交给 Agent 按图建议」，把复制的请求发给已接入、能看图的 Agent。它会看当前原画，返回分组清单。勾选后才新增空层，已有线条不变。可一次撤销。
 

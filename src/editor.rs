@@ -559,8 +559,8 @@ impl Editor {
                     );
                 }
             }
-            "artwork" | "propose" | "apply" | "undo" | "redo" | "save" | "focus" | "pick"
-            | "unpin" => {
+            "artwork" | "preview" | "propose" | "apply" | "undo" | "redo" | "save" | "focus"
+            | "pick" | "unpin" => {
                 ensure!(
                     self.transform.is_none()
                         && self.ann.text.is_none()
@@ -582,6 +582,9 @@ impl Editor {
                 );
                 match action {
                     "artwork" => ret["png"] = json!(self.artwork_preview()?),
+                    "preview" => {
+                        ret["png"] = json!(layerink::project::preview(&self.art, &self.h.doc)?)
+                    }
                     "propose" => ret["suggested"] = json!(self.suggest(&v["parts"])?),
                     "apply" => {
                         let old = self.h.doc.clone();
@@ -612,6 +615,8 @@ impl Editor {
             }
             _ => bail!("不支持此动作"),
         };
+        ret["pending_suggestions"] =
+            json!(matches!(&self.parts, Some(crate::parts::Panel::Review(_))));
         ret["transforming"] = json!(self.transform.is_some());
         ret["rev"] = json!(self.h.rev);
         ret["dirty"] = json!(self.h.dirty());

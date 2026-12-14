@@ -1,6 +1,12 @@
 # 使用层绘助手
 
-## 当前窗口
+## 当前窗口优先用 MCP
+
+1. 用 `layerink_sessions` 核对指定会话和文件名。用 `layerink_inspect` 读取原图尺寸、图层与版本。后续传同一 session 和 rev。
+2. 亲自查看 `layerink_artwork` 返回的纯底图，按可见内容去重。只要建议时用 `layerink_propose` 提交 parts，每项仅含 group 和 name。等待用户勾选，无须保存。
+3. 明确要求编辑时才用 `layerink_apply`。已有层指定 id，用原图像素坐标。更新 rev 后用 `layerink_inspect` 和 `layerink_preview` 核查结果。版本冲突时重新看图，超时先核实是否已生效。只读模式下不得绕过权限写入。
+
+## 未配置 MCP 时的 Python 接口
 
 从可信的层绘 0.2.5 或更新版目录导入 `agent_sdk`。按请求中的会话编号核对 `ink.sessions()` 的路径和未保存状态。不要默认选择第一个窗口。需要定位助手时，会话编号首段是进程 ID，可核对该进程所在目录。
 
