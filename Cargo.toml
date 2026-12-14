@@ -1,0 +1,33 @@
+[package]
+name = "layerink"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight Windows editor for per-part vector annotations on character art"
+license = "MIT"
+repository = "https://github.com/backtime1993/LayerInk"
+publish = false
+
+[features]
+# Enables short-lived, explicitly requested SDK test sessions in development.
+test-session = []
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts","glow"] }
+egui = "0.32.3"
+rfd = "0.16"
+image = { version="0.25",default-features=false,features=["jpeg","png","webp"] }
+tiny-skia = "0.11.4"
+roxmltree = "0.20"
+svgtypes = "0.15"
+base64 = "0.22"
+serde = { version = "1", features=["derive","rc"] }
+serde_json = "1"
+anyhow = "1"
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem","Win32_System_Threading"] }
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+strip = "symbols"
+opt-level = 3
+codegen-units = 16

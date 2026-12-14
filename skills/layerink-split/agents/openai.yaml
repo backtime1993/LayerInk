@@ -1,0 +1,4 @@
+interface:
+  display_name: "层绘彩线分层"
+  short_description: "按角色的独立运动和遮挡关系描画可编辑彩线，每个部件独立一层"
+  default_prompt: "用 $layerink-split 为这张原画绘制一件一层的彩线拆分示意，并检查可编辑工程与预览。"
