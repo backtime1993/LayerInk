@@ -15,6 +15,8 @@ pub struct PendingPick {
 
 #[derive(Default)]
 pub struct Selection {
+    pub extra: std::collections::HashSet<u64>,
+    pub anchor: Option<u64>,
     pub pinned: Option<u64>,
     pub pending: Option<PendingPick>,
     pub muted_off: bool,
@@ -94,7 +96,11 @@ impl Editor {
         if canvas {
             self.filter.clear()
         }
+        let editing = self.mode == Tool::Nodes;
         self.select(id);
+        if editing {
+            self.switch(Tool::Nodes);
+        }
         self.selection.pinned = Some(id);
         self.show_lines = true;
         self.reveal = canvas;
@@ -103,6 +109,9 @@ impl Editor {
         }
     }
     pub fn unpin(&mut self) {
+        if self.mode == Tool::Nodes {
+            self.switch(Tool::Pick)
+        }
         self.selection.pinned = None;
         self.selection.pending = None;
         self.selection.cache = None;
@@ -283,8 +292,14 @@ pub fn stroke_layer(
     active: bool,
     hover: bool,
     shade: Option<Shade>,
+    nodes: bool,
 ) {
     let width = (l.width * zoom).max(1.);
+    let width = if nodes {
+        width.min(if active { 2.2 } else { 1.5 })
+    } else {
+        width
+    };
     let mut col = color(l.color);
     if let Some(shade) = shade {
         col = shade.mix(col);

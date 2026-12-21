@@ -371,7 +371,7 @@ impl Editor {
             } else {
                 self.ann
                     .cache
-                    .draw(p, &self.art, &l, origin, zoom, false, false, None)
+                    .draw(p, &self.art, &l, origin, zoom, false, false, None, false)
             }
         }
         if let Some(d) = &self.ann.draft
@@ -417,9 +417,10 @@ impl Cache {
         active: bool,
         hover: bool,
         muted: Option<crate::shade::Shade>,
+        nodes: bool,
     ) {
         if l.mark == Mark::Stroke {
-            return stroke_layer(p, l, origin, zoom, active, hover, muted);
+            return stroke_layer(p, l, origin, zoom, active, hover, muted, nodes);
         }
         let b = l.bounds().expand(l.width + 1.);
         let screen = |q: P| origin + q.to_vec2() * zoom;

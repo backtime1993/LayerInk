@@ -465,6 +465,45 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
     Ok(())
 }
 
+/// Crop only the report illustration. Ordinary group PNGs keep their full canvas.
+pub fn export_detail(path: &Path, a: &Art, doc: &Doc) -> Result<(u32, u32)> {
+    let mut bounds = egui::Rect::NOTHING;
+    for layer in doc.layers.iter().filter(|l| l.visible) {
+        bounds = bounds.union(layer.bounds().expand(layer.width));
+    }
+    let pad = (bounds.size().max_elem() * 0.12).max(12.);
+    let frame = egui::Rect::from_min_max(P::ZERO, P::new(a.w as f32, a.h as f32));
+    let b = bounds.expand(pad).intersect(frame);
+    let b = if b.is_positive() { b } else { frame };
+    let x = b.min.x.floor() as i32;
+    let y = b.min.y.floor() as i32;
+    let w = b.max.x.ceil() as u32 - x as u32;
+    let h = b.max.y.ceil() as u32 - y as u32;
+    let area = tiny_skia::IntRect::from_xywh(x, y, w, h).context("无效的截图区域")?;
+    let detail = render(a, doc, a.w, a.h)?
+        .clone_rect(area)
+        .context("截图区域无效")?;
+    if w.max(h) > 1650 {
+        let pixels = image::RgbaImage::from_raw(w, h, detail.take()).context("像素数据不完整")?;
+        let mut small = image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(1650, 1650)
+            .into_rgba8();
+        for pixel in small.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            if alpha > 0 && alpha < 255 {
+                for channel in &mut pixel.0[..3] {
+                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+        small.save_with_format(path, image::ImageFormat::Png)?;
+        Ok((small.width(), small.height()))
+    } else {
+        detail.save_png(path)?;
+        Ok((w, h))
+    }
+}
+
 /// The same visible layers as PNG export, reduced in memory for the Agent.
 pub fn preview(a: &Art, d: &Doc) -> Result<String> {
     let max = a.w.max(a.h) as u64;

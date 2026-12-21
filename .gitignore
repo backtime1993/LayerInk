@@ -18,6 +18,7 @@
 *.writing
 *.key
 *.pem
+feishu-template.txt
 *.env
 .env*
 __pycache__/

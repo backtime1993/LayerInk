@@ -5,8 +5,12 @@ use annotations::Kind;
 mod canvas;
 #[cfg(test)]
 mod check;
+mod contours;
+mod delivery;
 mod dialogs;
 mod editor;
+mod layer_ops;
+mod nodes;
 mod outline;
 mod parts;
 mod picker;
@@ -29,6 +33,7 @@ impl Editor {
             && self.transform.is_none()
             && self.ann.draft.is_none()
             && self.drag.is_none()
+            && !self.nodes.dragging()
             && self.selection.pending.is_none()
             && self.width_start.is_none()
             && let Some(p) = ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
@@ -37,7 +42,7 @@ impl Editor {
         }
     }
     fn keys(&mut self, c: &Context) {
-        if Popup::is_any_open(c) {
+        if Popup::is_any_open(c) || DragAndDrop::has_any_payload(c) {
             return;
         }
         if self.transform.is_some() {
@@ -46,6 +51,15 @@ impl Editor {
         }
         if self.ann.draft.is_some() {
             self.draft_keys(c);
+            return;
+        }
+        if self.nodes.dragging() {
+            if c.input(|i| i.key_pressed(Key::Escape)) {
+                self.switch(Tool::Pick)
+            } else if c.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) {
+                self.nodes = Default::default();
+                self.note("已取消本次拖动");
+            }
             return;
         }
         if self.dialog()
@@ -90,6 +104,7 @@ impl Editor {
                     Key::A => self.switch(Tool::Mark(Kind::Arrow)),
                     Key::P => self.switch(Tool::Mark(Kind::Pencil)),
                     Key::M => self.switch(Tool::Mark(Kind::Marker)),
+                    Key::D => self.start_nodes(None),
                     Key::V => self.switch(Tool::Pick),
                     Key::G => self.toggle_shade(),
                     Key::N => self.switch(Tool::New),
@@ -99,9 +114,11 @@ impl Editor {
                     Key::F => self.fit = Some(self.all()),
                     Key::Num1 => self.zoom = 1. / c.pixels_per_point(),
                     Key::S => self.toggle_solo(),
+                    Key::Delete if self.mode == Tool::Nodes => self.delete_node(),
                     Key::Delete => self.delete(),
                     Key::F1 => self.help = true,
                     Key::F2 => self.edit_name(self.h.doc.active),
+                    Key::Escape if self.mode == Tool::Nodes => self.switch(Tool::Pick),
                     Key::Escape => {
                         self.unpin();
                         self.solo = None;
@@ -169,7 +186,11 @@ impl eframe::App for Editor {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
             }
-            if self.parts.is_some() || self.rename.is_some() || self.help || self.pending.is_some()
+            if self.delivery.is_some()
+                || self.parts.is_some()
+                || self.rename.is_some()
+                || self.help
+                || self.pending.is_some()
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 return;
@@ -184,16 +205,15 @@ impl eframe::App for Editor {
                 self.note("请先确定或取消自由变换");
                 return;
             }
+            if self.nodes.dragging() {
+                self.switch(Tool::Pick);
+            }
             if self.drag.is_some() {
                 self.end_line(false)
             }
-            if self.h.dirty() || self.export_rx.is_some() {
+            if self.h.dirty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                if self.export_rx.is_some() {
-                    self.note("请等导出完成")
-                } else {
-                    self.pending = Some(Pending::Quit)
-                }
+                self.pending = Some(Pending::Quit)
             }
         }
         self.drop_file(ctx);
@@ -243,7 +263,13 @@ impl eframe::App for Editor {
                 }
             } else {
                 self.shots += 1;
-                if self.full && self.shots >= 3 {
+                if self.full
+                    && self.shots >= 3
+                    && !self
+                        .delivery
+                        .as_ref()
+                        .is_some_and(delivery::Panel::checking)
+                {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
                 }
                 ctx.request_repaint_after(Duration::from_millis(25));
@@ -289,7 +315,7 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png")).unwrap();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("层绘    ·    彩线分层")
+            .with_title("层绘")
             .with_icon(icon)
             .with_inner_size([1440., 920.])
             .with_min_inner_size([1024., 640.])

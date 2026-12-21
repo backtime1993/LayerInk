@@ -26,4 +26,11 @@ s.redo()
 s.save()
 assert not s.state["dirty"]
 assert len(sdk.inspect(sys.argv[2])["layers"]) == count+1
-print("Live SDK: inspect, batch, undo, redo, save and reopen OK")
+rev = s.rev
+review = s.refine(s.find("新部件", "前发"), [
+    dict(name="上半", d="M100 100 H300 V300 H100 Z"),
+    dict(name="下半", d="M300 300 H500 V500 H300 Z"),
+])
+assert review["suggested"] == 2 and review["pending_refine"]
+assert not s.refresh()["dirty"] and s.rev == rev and len(s.layers) == count + 1
+print("Live SDK: inspect, batch, undo, redo, save, reopen and split preview OK")

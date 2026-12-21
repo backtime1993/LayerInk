@@ -79,6 +79,10 @@ class Session:
         """提交分组和名称供用户勾选，不直接写入图层或保存。"""
         return self._send("propose", parts=list(parts))
 
+    def refine(self, layer_id, parts):
+        """Stage closed child paths for user review, without editing the document."""
+        return self._send("refine", id=layer_id, parts=list(parts))
+
     def paths(self, layer_id):
         v = _call("live", self.key, request={"action": "inspect", "detail": True, "id": layer_id})
         if v["rev"] != self.rev:

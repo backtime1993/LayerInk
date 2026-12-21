@@ -353,7 +353,9 @@ fn groups(ui: &mut Ui, icons: &Icons, doc: &layerink::model::Doc, group: &mut St
 
 impl Editor {
     pub fn dialogs(&mut self, c: &Context) {
-        if self.parts.is_some() {
+        if self.delivery.is_some() {
+            self.delivery_dialog(c)
+        } else if self.parts.is_some() {
             self.parts_dialog(c)
         } else if self.importing.is_some() || self.import_error.is_some() {
             self.import_dialog(c)
@@ -436,8 +438,13 @@ impl Editor {
         }
     }
     fn rename_dialog(&mut self, c: &Context) {
-        let Some((id, mut name, mut group, first)) = self.rename.take() else {
+        use crate::layer_ops::Rename;
+        let Some((target, mut name, mut group, first)) = self.rename.take() else {
             return;
+        };
+        let folder = matches!(target, Rename::Folder(_));
+        let id = match target {
+            Rename::Folder(id) | Rename::Layer(id) => id,
         };
         let fresh = layerink::model::Layer::new(0, "", "", self.ink, self.pen);
         let layer = if id == 0 {
@@ -457,38 +464,74 @@ impl Editor {
                 &mut self.shade,
                 426.,
                 "layers",
-                if id == 0 {
+                if folder {
+                    "重命名文件夹"
+                } else if id == 0 {
                     "新建部件"
                 } else {
                     "编辑部件"
                 },
             );
-            caption(ui, "部件名称", &format!("{} / 64", name.chars().count()));
+            caption(
+                ui,
+                if folder {
+                    "文件夹名称"
+                } else {
+                    "部件名称"
+                },
+                &format!("{} / 64", name.chars().count()),
+            );
             let r = row(ui, 48.);
             let dot = r.left_center() + vec2(22., 0.);
-            ui.painter().circle(
-                dot,
-                7.5,
-                color(layer.color),
-                Stroke::new(1.0_f32, Color32::from_black_alpha(25)),
-            );
+            if folder {
+                self.icons.draw(ui.painter(), "folder", dot, 18., ACC);
+            } else {
+                ui.painter().circle(
+                    dot,
+                    7.5,
+                    color(layer.color),
+                    Stroke::new(1.0_f32, Color32::from_black_alpha(25)),
+                );
+            }
             let edit = field(
                 ui,
                 rect(r.left() + 41., r.top(), r.width() - 55., r.height()),
                 Id::new(("part-name", id)),
                 &mut name,
-                "输入部件名称",
+                if folder {
+                    "输入文件夹名称"
+                } else {
+                    "输入部件名称"
+                },
                 first,
                 64,
             );
-            outline(ui, r, edit.has_focus(), name.trim().is_empty());
-            ui.add_space(19.);
-            caption(ui, "所属分组", "可直接输入新分组");
-            groups(ui, &self.icons, &self.h.doc, &mut group);
-            let valid = !name.trim().is_empty() && !group.trim().is_empty();
+            let duplicate = folder
+                && name.trim() != group
+                && self.h.doc.layers.iter().any(|l| l.group == name.trim());
+            let invalid_name = name.trim().is_empty() || duplicate;
+            if invalid_name && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                edit.request_focus();
+            }
+            outline(ui, r, edit.has_focus(), invalid_name);
+            if !folder {
+                ui.add_space(19.);
+                caption(ui, "所属分组", "可直接输入新分组");
+                groups(ui, &self.icons, &self.h.doc, &mut group);
+            }
+            let valid =
+                !name.trim().is_empty() && !duplicate && (folder || !group.trim().is_empty());
             let r = footer(ui);
             let msg = if name.trim().is_empty() {
-                "请填写部件名称"
+                if folder {
+                    "请填写文件夹名称"
+                } else {
+                    "请填写部件名称"
+                }
+            } else if duplicate {
+                "已存在同名文件夹"
+            } else if folder {
+                ""
             } else if group.trim().is_empty() {
                 "请填写分组"
             } else if !self.h.doc.layers.iter().any(|l| l.group == group.trim()) {
@@ -517,7 +560,11 @@ impl Editor {
             return;
         }
         if !apply {
-            self.rename = Some((id, name, group, false));
+            self.rename = Some((target, name, group, false));
+            return;
+        }
+        if folder {
+            self.rename_folder(id, name.trim());
             return;
         }
         if id == 0 {
@@ -754,21 +801,25 @@ const SHORTCUTS: [&[(&str, &str)]; 3] = [
     &[
         ("选择图层、临时点选", "V|Alt + 单击"),
         ("切换重叠线", "Shift + 单击"),
-        ("放大部件、查看全图", "双击|F"),
+        ("节点编辑，双击线段加点", "双击|D"),
+        ("放大部件、查看全图", "Enter|F"),
         ("开关聚焦、解除聚焦", "G|Esc"),
         ("独显当前层", "S"),
-        ("编辑部件、删除图层", "F2|Delete"),
+        ("图层树多选、连续选择", "Ctrl + 单击|Shift + 单击"),
+        ("重命名图层或文件夹", "双击名称"),
+        ("图层排序、移入文件夹", "拖动|上下按钮"),
+        ("编辑部件、删除当前图层", "F2|Delete"),
         ("新增图层、复制图层", "Ctrl + N|Ctrl + J"),
         ("选层时隐藏或显示彩线", "Tab"),
     ],
     &[
         ("自由变换，角外拖动旋转", "Ctrl + T"),
         ("确定变换、取消变换", "Enter|Esc"),
-        ("在变换框内双击也可确定", "双击"),
+        ("单侧调柄、删节点、退出编辑", "Alt|Delete|Esc"),
         ("撤销、重做，变换时逐步调整", "Ctrl + Z|Ctrl + Y"),
         ("平移画布、恢复原始大小", "空格拖动|1"),
         ("打开工程、保存工程", "Ctrl + O|Ctrl + S"),
         ("另存为", "Ctrl + Shift + S"),
-        ("导出图片", "Ctrl + E"),
+        ("导出图片或拆分说明", "Ctrl + E"),
     ],
 ];

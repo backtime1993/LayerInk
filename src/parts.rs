@@ -1,4 +1,4 @@
-//! The connected agent supplies names only. The user decides what to add.
+//! Agent requests are staged for review. Only the user can accept a suggestion.
 use crate::{dialogs::*, editor::*, style::*};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,6 +16,7 @@ pub struct Item {
     name: String,
 }
 pub enum Panel {
+    Contours(Box<crate::contours::Dialog>),
     Connect,
     Review(Vec<(Item, bool)>),
     Prune(Vec<u64>),
@@ -153,17 +154,23 @@ impl Editor {
         let Some(mut panel) = self.parts.take() else {
             return;
         };
+        if let Panel::Contours(dialog) = panel {
+            self.contours_dialog(c, *dialog);
+            return;
+        }
         let mut cancel = false;
         let mut confirm = false;
         let mut prune = None;
         let resp=modal("parts",self.shade).show(c,|ui|{
             let (icon,title)=match &panel{
+                Panel::Contours(_)=>unreachable!(),
                 Panel::Connect=>("agent","按图建议部件"),
                 Panel::Review(_)=>("layers","选择要新建的部件"),
                 Panel::Prune(_)=>("layers","清理旧模板空层"),
             };
             cancel=head(ui,&self.icons,&mut self.shade,456.,icon,title);
             let (button,enabled)=match &mut panel{
+                Panel::Contours(_)=>unreachable!(),
                 Panel::Connect=>{
                     let off=self.mail.is_none();
                     ui.label(RichText::new("复制请求，发给已接入的 Agent。它会查看当前原画，建议的部件由你勾选后创建。").size(16.).color(INK));
@@ -227,6 +234,7 @@ impl Editor {
         }
         let old = self.h.doc.clone();
         match panel {
+            Panel::Contours(_) => unreachable!(),
             Panel::Connect => {
                 if self.mail.is_none() {
                     self.mail = Mail::open(c.clone()).ok();
