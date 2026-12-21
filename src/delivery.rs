@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use layerink::{
     markup::Mark,
     model::{Doc, Layer},
-    project::{Art, export},
+    project::{Art, GroupRenderer, export},
 };
 pub use panel::Panel;
 use std::{
@@ -61,12 +61,12 @@ impl Form {
     }
 }
 
-struct Group {
+struct Group<'a> {
     key: u64,
-    name: String,
-    layers: Vec<Layer>,
+    name: &'a str,
+    layers: Vec<&'a Layer>,
 }
-impl Group {
+impl Group<'_> {
     fn detail(&self) -> String {
         self.layers
             .iter()
@@ -76,7 +76,7 @@ impl Group {
     }
 }
 
-fn groups(doc: &Doc, skip_hidden: bool) -> Vec<Group> {
+fn groups(doc: &Doc, skip_hidden: bool) -> Vec<Group<'_>> {
     doc.layers
         .chunk_by(|a, b| a.group == b.group)
         .filter_map(|run| {
@@ -85,11 +85,6 @@ fn groups(doc: &Doc, skip_hidden: bool) -> Vec<Group> {
                 .filter(|l| {
                     l.mark == Mark::Stroke && !l.lines.is_empty() && (l.visible || !skip_hidden)
                 })
-                .cloned()
-                .map(|mut l| {
-                    l.visible = true;
-                    l
-                })
                 .collect::<Vec<_>>();
             if layers.is_empty() {
                 return None;
@@ -97,11 +92,7 @@ fn groups(doc: &Doc, skip_hidden: bool) -> Vec<Group> {
             let name = run[0].group.trim();
             Some(Group {
                 key: run[0].id,
-                name: if name.is_empty() {
-                    "未分组".into()
-                } else {
-                    name.into()
-                },
+                name: if name.is_empty() { "未分组" } else { name },
                 layers,
             })
         })
@@ -213,23 +204,21 @@ impl Job {
         } else {
             "分组彩线"
         };
+        let mut renderer = GroupRenderer::new(&art, form.background)?;
         let folder = fresh_directory(&destination, &format!("{}-{}", safe_name(&stem), suffix))?;
-        let make = || -> Result<Receipt> {
+        let mut make = || -> Result<Receipt> {
             let mut rows = vec![];
             let mut total = 0;
             for (i, group) in list.iter().enumerate() {
-                let filename = format!("{:02}-{}.png", i + 1, safe_name(&group.name));
+                let filename = format!("{:02}-{}.png", i + 1, safe_name(group.name));
                 let path = folder.join(&filename);
-                let single = Doc {
-                    bg: form.background,
-                    layers: group.layers.clone(),
-                    ..Default::default()
-                };
                 total += group.layers.len();
                 if report {
-                    rows.push(document::screenshot(&art, &single, group, &form, &path)?);
+                    rows.push(document::screenshot(&mut renderer, group, &form, &path)?);
                 } else {
-                    export(&path, &art, &single).with_context(|| format!("无法写入 {filename}"))?;
+                    renderer
+                        .save_group(&path, &group.layers)
+                        .with_context(|| format!("无法写入 {filename}"))?;
                 }
             }
             let n = list.len();

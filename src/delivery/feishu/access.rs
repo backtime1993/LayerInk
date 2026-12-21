@@ -155,7 +155,8 @@ fn check(ctx: &egui::Context, signing_in: bool, template: String) -> Result<Acco
 pub(crate) enum Access {
     #[default]
     Idle,
-    Waiting(mpsc::Receiver<Result<Account>>, Instant, bool),
+    Waiting(mpsc::Receiver<Result<Option<Account>>>, Instant, bool),
+    NotInstalled,
     Blocked(String),
     Ready(Account, Instant),
 }
@@ -182,7 +183,11 @@ impl Access {
         let (tx, rx) = mpsc::channel();
         *self = Self::Waiting(rx, Instant::now(), signing_in);
         std::thread::spawn(move || {
-            let _ = tx.send(check(&ctx, signing_in, template));
+            // PATH can contain network drives. Probe once per check, off the UI thread.
+            let result = installed()
+                .then(|| check(&ctx, signing_in, template))
+                .transpose();
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -194,7 +199,8 @@ impl Access {
         }
         if let Self::Waiting(rx, at, login) = self {
             match rx.try_recv() {
-                Ok(Ok(account)) => *self = Self::Ready(account, Instant::now()),
+                Ok(Ok(Some(account))) => *self = Self::Ready(account, Instant::now()),
+                Ok(Ok(None)) => *self = Self::NotInstalled,
                 Ok(Err(err)) => *self = Self::Blocked(err.to_string()),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     *self = Self::Blocked("验证中断，请重试".into())

@@ -25,11 +25,12 @@ fn visibility_and_group_boundaries() {
     assert_eq!(visible[0].detail(), "部件0");
     assert_eq!(visible[0].layers[0].lines.len(), 2);
     assert_eq!(visible[2].key, 5);
-    assert_eq!(safe_name(&visible[1].name), "前_发");
+    assert_eq!(safe_name(visible[1].name), "前_发");
     let all = groups(&doc, false);
     assert_eq!(all.len(), 4);
     assert_eq!(all[0].layers.len(), 2);
-    assert!(all.iter().flat_map(|g| g.layers.iter()).all(|l| l.visible));
+    assert_eq!(all[0].layers[1].id, doc.layers[1].id);
+    assert!(std::ptr::eq(all[0].layers[1], &doc.layers[1]));
     assert!(!doc.layers[1].visible);
     assert_eq!(
         canvas(&doc, true, Some(1), true)
@@ -178,4 +179,56 @@ fn export_open_project_samples() {
         println!("{}  {}", done.path.display(), done.message);
     }
     assert!(before == svg(&proj.art, &proj.doc));
+}
+
+#[test]
+fn reused_canvas_matches_isolated_exports_including_hidden_and_edge_strokes() {
+    let art = load(Path::new("assets/mark.png")).unwrap().art;
+    let mut doc = fixture();
+    for (i, path) in [
+        "M-3 12 C1 60 40 10 32 20",
+        "M5 15 L36 36",
+        "M31 17 L60 30",
+        "M30 32 L40 40",
+        "M5 35 L49 17",
+    ]
+    .iter()
+    .enumerate()
+    {
+        doc.layers[i].lines = Arc::new(parse_d(path, 1., P::ZERO).unwrap());
+        doc.layers[i].color = 0x22ff44 + (i as u32 * 0x210005);
+    }
+    let dst = std::env::temp_dir().join(format!("layerink-groups-{}", std::process::id()));
+    fs::create_dir(&dst).unwrap();
+    let grouped = dst.join("group.png");
+    let isolated = dst.join("reference.png");
+    let list = groups(&doc, false);
+    for bg in [false, true] {
+        let mut renderer = GroupRenderer::new(&art, bg).unwrap();
+        // A failed write must restore the canvas too.
+        assert!(renderer.save_group(&dst, &list[0].layers).is_err());
+        for g in list.iter().rev() {
+            let layers = g
+                .layers
+                .iter()
+                .map(|&l| {
+                    let mut copy = l.clone();
+                    copy.visible = true;
+                    copy
+                })
+                .collect();
+            let reference = Doc {
+                bg,
+                layers,
+                ..Default::default()
+            };
+            export(&isolated, &art, &reference).unwrap();
+            renderer.save_group(&grouped, &g.layers).unwrap();
+            assert!(fs::read(&grouped).unwrap() == fs::read(&isolated).unwrap());
+        }
+    }
+    assert!(!doc.layers[1].visible && !doc.layers[3].visible);
+    fs::remove_file(grouped).unwrap();
+    fs::remove_file(isolated).unwrap();
+    fs::remove_dir(dst).unwrap();
 }

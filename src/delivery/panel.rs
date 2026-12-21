@@ -7,7 +7,7 @@ use feishu::Access;
 pub enum Panel {
     Options(Box<Form>, Access),
     Busy(Task),
-    Finished(Receipt),
+    Finished(Box<Receipt>),
     Failed(String),
 }
 
@@ -56,6 +56,7 @@ fn account_row(ui: &mut Ui, access: &mut Access, template: &str) {
         Access::Ready(a, _) => (format!("{}  ·  已登录并授权", a.name), green),
         Access::Idle | Access::Waiting(_, _, false) => ("正在验证登录和模板权限…".to_owned(), SUB),
         Access::Waiting(_, _, true) => ("请在浏览器用本人账号完成授权…".to_owned(), ACC),
+        Access::NotInstalled => ("请先安装并配置飞书 CLI".to_owned(), DANGER),
         Access::Blocked(reason) => (reason.clone(), DANGER),
     };
     let area = rect(r.left() + 91., r.top(), r.width() - 299., r.height());
@@ -99,7 +100,7 @@ fn account_row(ui: &mut Ui, access: &mut Access, template: &str) {
     } else {
         "登录并授权"
     };
-    if !feishu::installed() {
+    if matches!(access, Access::NotInstalled) {
         ui.put(
             rect(r.right() - 106., y - 15., 106., 30.),
             Hyperlink::from_label_and_url("安装指南 ↗", "https://github.com/larksuite/cli"),
@@ -260,7 +261,11 @@ impl Form {
             );
         }
         ui.add_space(10.);
-        let list = groups(&editor.h.doc, self.skip_hidden);
+        let list = if self.kind == Kind::Canvas {
+            Vec::new()
+        } else {
+            groups(&editor.h.doc, self.skip_hidden)
+        };
         let total: usize = list.iter().map(|g| g.layers.len()).sum();
         let info = if self.kind == Kind::Canvas {
             let art = &editor.art;
@@ -392,15 +397,16 @@ impl Form {
             .id_salt("export-groups")
             .max_height(max_height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (i, g) in list.iter().enumerate() {
+            .show_rows(ui, 36., list.len(), |ui, range| {
+                for i in range {
+                    let g = &list[i];
                     let b = row(ui, 36.);
                     let m = b.center().y;
                     if i % 2 == 0 {
                         bg(ui.painter(), b, BG, 5);
                     }
                     let col = rect(b.left() + 8., b.top(), 144., 36.);
-                    label(&ui.painter_at(col), col.left(), m, &g.name, 14., INK);
+                    label(&ui.painter_at(col), col.left(), m, g.name, 14., INK);
                     label(
                         ui.painter(),
                         b.left() + 164.,
@@ -433,7 +439,7 @@ impl Form {
                             &ui.painter_at(rest),
                             rest.left(),
                             m,
-                            &format!("{:02}-{}.png", i + 1, safe_name(&g.name)),
+                            &format!("{:02}-{}.png", i + 1, safe_name(g.name)),
                             14.,
                             INK,
                         );
@@ -454,7 +460,6 @@ impl Form {
     }
 
     fn choose(&self, e: &Editor, local: bool) -> Result<Option<Job>> {
-        let mut doc = e.h.doc.clone();
         let dest = if self.kind == Kind::Canvas {
             let Some(mut path) = rfd::FileDialog::new()
                 .add_filter("PNG", &["png"])
@@ -469,7 +474,6 @@ impl Form {
                     && !(path.exists() && path.canonicalize().ok() == e.source.canonicalize().ok()),
                 "请使用不同文件名"
             );
-            doc = canvas(&doc, e.show_lines, e.solo, self.skip_hidden);
             path
         } else if self.kind == Kind::Report && !local {
             let cache = layerink::project::path_root().join("拆分说明");
@@ -492,7 +496,11 @@ impl Form {
             .into_owned();
         Ok(Some(Job {
             art: e.art.clone(),
-            doc,
+            doc: if self.kind == Kind::Canvas {
+                canvas(&e.h.doc, e.show_lines, e.solo, self.skip_hidden)
+            } else {
+                e.h.doc.clone()
+            },
             form: self.clone(),
             stem,
             destination: dest,
@@ -531,7 +539,7 @@ impl Editor {
         };
         if let Panel::Busy(task) = &state {
             match task.rx.try_recv() {
-                Ok(Ok(result)) => state = Panel::Finished(result),
+                Ok(Ok(result)) => state = Panel::Finished(Box::new(result)),
                 Ok(Err(err)) => state = Panel::Failed(format!("{err:#}")),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     state = Panel::Failed("导出任务中断".into())
@@ -624,13 +632,15 @@ impl Editor {
                     ui.label(RichText::new(receipt.path.display().to_string()).size(14.).color(MUTED));
                     let r=footer(ui);
                     let folder=if receipt.path.is_dir(){&receipt.path}else{receipt.path.parent().unwrap_or(&receipt.path)};
-                    if action(ui,"open-folder",rect(r.left(),r.top(),110.,42.),"打开目录",Tone::Secondary,true).clicked(){
-                        if let Err(err)=open_local(folder){self.note(err.to_string());}
+                    if action(ui,"open-folder",rect(r.left(),r.top(),110.,42.),"打开目录",Tone::Secondary,true).clicked()
+                        && let Err(err)=open_local(folder) {
+                        self.note(err.to_string());
                     }
                     let secondary=rect(r.left()+120.,r.top(),132.,42.);
                     if let Some(report)=&receipt.report {
-                        if action(ui,"view-report",secondary,"查看 Word",Tone::Secondary,true).clicked(){
-                            if let Err(err)=open_local(&report.file){self.note(err.to_string());}
+                        if action(ui,"view-report",secondary,"查看 Word",Tone::Secondary,true).clicked()
+                            && let Err(err)=open_local(&report.file) {
+                            self.note(err.to_string());
                         }
                         let (go,back)=buttons(ui,r,"创建飞书文档",report.account.is_some());
                         cancel|=back;

@@ -134,6 +134,28 @@ impl Curve {
         };
         Some((k.p.lerp(self.knots[j].p, 1. / 3.), false))
     }
+    /// A drag only needs tessellated points. Serialize the editable SVG on commit.
+    pub fn preview(&self, line: &mut Line) -> bool {
+        line.raw = None;
+        line.points.clear();
+        line.points.push(self.knots[0].p);
+        for i in 0..self.edges() {
+            let next = self.next(i);
+            if self.straight(i) {
+                let p = self.knots[next].p;
+                if next != 0 || line.points.last() != Some(&p) {
+                    line.points.push(p);
+                }
+            } else {
+                let [_, b, c, d] = self.controls(i);
+                line.push_cubic(b, c, d);
+            }
+            if line.points.len() >= Line::POINT_LIMIT {
+                return false;
+            }
+        }
+        true
+    }
     pub fn line(&self) -> Option<Line> {
         let p = self.knots.first()?.p;
         let mut d = format!("M{} {}", p.x, p.y);
@@ -260,6 +282,23 @@ mod tests {
     use super::*;
     fn path(s: &str) -> Curve {
         Curve::read(&parse_d(s, 1., P::ZERO).unwrap()[0]).unwrap()
+    }
+    #[test]
+    fn live_preview_matches_committed_points() {
+        let mut preview = parse_d("M1 1L2 2", 1., P::ZERO).unwrap().remove(0);
+        for s in [
+            "M1 1L5 4L8 4Z",
+            "M5 4Q30 3 70 50C90 60 44 80 20 50",
+            "M0 20C20 30 50 40 50 50C50 70 10 50 0 20Z",
+        ] {
+            let mut curve = path(s);
+            for grip in [Grip::Point(0), Grip::Handle(0, 1)] {
+                curve.shift(grip, vec2(1.25, -2.5), false, Rect::EVERYTHING);
+                assert!(curve.preview(&mut preview));
+                assert!(preview.raw.is_none());
+                assert_eq!(preview.points, curve.line().unwrap().points);
+            }
+        }
     }
     #[test]
     fn shape_survives_subdivision_and_svg_reload() {

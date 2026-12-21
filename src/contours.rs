@@ -22,41 +22,41 @@ pub struct Dialog {
     browser: preview::Browser,
 }
 enum Stage {
-    Merge { ids: Vec<u64>, result: Result<Plan> },
+    Merge {
+        ids: Vec<u64>,
+        original: Vec<Layer>,
+        result: Result<Plan>,
+    },
     Request,
     Review(Plan, Vec<Layer>),
 }
 
 impl Dialog {
-    fn candidates<'a>(
-        &mut self,
-        ui: &mut Ui,
-        icons: &Icons,
-        doc: &'a Doc,
-        main: &'a Layer,
-    ) -> (Vec<&'a Layer>, Vec<Layer>) {
+    fn choose(&mut self, ui: &mut Ui, icons: &Icons, doc: &Doc, main: &Layer) {
         match &mut self.stage {
-            Stage::Merge { ids, result } => {
+            Stage::Merge {
+                ids,
+                original,
+                result,
+            } => {
                 if let Some(id) = self
                     .browser
                     .show(ui, icons, main, &doc.layers, Mode::Merge(ids))
                 {
-                    if ids.contains(&id) {
-                        ids.retain(|i| *i != id);
-                    } else {
+                    if let Some(i) = ids.iter().position(|&key| key == id) {
+                        ids.remove(i);
+                        original.remove(i);
+                    } else if let Ok(layer) = source(doc, id) {
                         ids.push(id);
+                        original.push(layer.clone());
                     }
                     *result = merge(doc, ids);
                     self.view = Default::default();
                 }
-                let before = ids.iter().filter_map(|&i| doc.get(i).ok()).collect();
-                let after = result.as_ref().map_or_else(|_| vec![], |p| p.to.clone());
-                (before, after)
             }
             Stage::Review(plan, layers) => {
                 self.browser
                     .show(ui, icons, main, layers, Mode::Review(&plan.to));
-                (vec![main], plan.to.clone())
             }
             Stage::Request => unreachable!(),
         }
@@ -111,11 +111,20 @@ impl Editor {
 
     fn begin_merge(&mut self, ids: Vec<u64>) -> Result<()> {
         let main = *ids.first().context("请选择主层")?;
-        for &id in &ids {
-            source(&self.h.doc, id)?;
-        }
+        // Strokes are shared via Arc. Snapshot the selected layers once, not on each redraw.
+        let original = ids
+            .iter()
+            .map(|&id| source(&self.h.doc, id).cloned())
+            .collect::<Result<_>>()?;
         let result = merge(&self.h.doc, &ids);
-        self.stage(main, Stage::Merge { ids, result });
+        self.stage(
+            main,
+            Stage::Merge {
+                ids,
+                original,
+                result,
+            },
+        );
         Ok(())
     }
 
@@ -261,11 +270,10 @@ impl Editor {
                 let b = row(ui, height);
                 let mut side = region(ui, rect(b.right() - 290., b.top(), 290., height));
                 let left = rect(b.left(), b.top(), b.width() - 312., height);
-                let (before, after) = dialog.candidates(&mut side, &self.icons, &self.h.doc, main);
-                let ready = !after.is_empty();
-                dialog
+                dialog.choose(&mut side, &self.icons, &self.h.doc, main);
+                let ready = dialog
                     .view
-                    .draw(ui, left, self.img.as_ref(), all, &before, &after, merging);
+                    .draw(ui, left, self.img.as_ref(), all, &dialog.stage, main);
                 (
                     if merging {
                         "确认合并"

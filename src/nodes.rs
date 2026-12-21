@@ -263,18 +263,20 @@ impl Editor {
         let Some(drag) = &mut self.nodes.drag else {
             return;
         };
-        self.nodes.curve.clone_from(&drag.before);
+        self.nodes.curve.knots.clone_from(&drag.before.knots);
         if q.distance(drag.mouse) * self.zoom > 0.7 {
             self.nodes
                 .curve
                 .shift(drag.grip, q - drag.mouse, alt, bounds);
         }
-        if self.nodes.curve == drag.before {
-            if let Ok(layer) = self.h.doc.get(drag.preview.id) {
-                drag.preview.lines = layer.lines.clone();
+        if self.nodes.curve != drag.before {
+            let preview = &mut Arc::make_mut(&mut drag.preview.lines)[self.nodes.stroke];
+            if self.nodes.curve.preview(preview) {
+                return;
             }
-        } else if let Some(line) = self.nodes.curve.line() {
-            Arc::make_mut(&mut drag.preview.lines)[self.nodes.stroke] = line;
+        }
+        if let Ok(layer) = self.h.doc.get(drag.preview.id) {
+            drag.preview.lines = layer.lines.clone();
         }
     }
 

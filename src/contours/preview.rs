@@ -141,6 +141,7 @@ pub(super) struct View {
     before: bool,
     zoom: f32,
     pan: Vec2,
+    bounds: Option<Rect>,
 }
 impl View {
     pub fn draw(
@@ -149,10 +150,20 @@ impl View {
         r: Rect,
         img: Option<&TextureHandle>,
         all: Rect,
-        before: &[&Layer],
-        after: &[Layer],
-        merging: bool,
-    ) {
+        stage: &Stage,
+        main: &Layer,
+    ) -> bool {
+        let (before, after, merging) = match stage {
+            Stage::Merge {
+                original, result, ..
+            } => (
+                original.as_slice(),
+                result.as_ref().map(|p| p.to.as_slice()).unwrap_or_default(),
+                true,
+            ),
+            Stage::Review(plan, _) => (std::slice::from_ref(main), plan.to.as_slice(), false),
+            Stage::Request => unreachable!(),
+        };
         let left = rect(r.left(), r.top(), 96., 34.);
         let right = left.translate(vec2(101., 0.));
         let compare = !after.is_empty();
@@ -202,11 +213,13 @@ impl View {
         let res = ui
             .interact(b, Id::new("contour-canvas"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
-        let bounds = before
-            .iter()
-            .copied()
-            .chain(after)
-            .fold(Rect::NOTHING, |acc, l| acc.union(l.bounds()));
+        // The caller resets the view whenever the candidate selection changes.
+        let bounds = *self.bounds.get_or_insert_with(|| {
+            before
+                .iter()
+                .chain(after)
+                .fold(Rect::NOTHING, |acc, l| acc.union(l.bounds()))
+        });
         let base = ((b.width() - 64.) / bounds.width().max(1.))
             .min((b.height() - 64.) / bounds.height().max(1.));
         if self.zoom == 0. {
@@ -259,5 +272,6 @@ impl View {
             }
         }
         p.rect_stroke(b, 0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+        compare
     }
 }

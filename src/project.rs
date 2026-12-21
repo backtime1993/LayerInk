@@ -465,24 +465,71 @@ pub fn export(p: &Path, a: &Art, d: &Doc) -> Result<()> {
     Ok(())
 }
 
-/// Crop only the report illustration. Ordinary group PNGs keep their full canvas.
-pub fn export_detail(path: &Path, a: &Art, doc: &Doc) -> Result<(u32, u32)> {
+/// Reuse one decoded background per export. Draw at the original coordinates,
+/// then restore only the region touched by the group, including its antialiasing.
+pub struct GroupRenderer {
+    canvas: tiny_skia::Pixmap,
+}
+
+impl GroupRenderer {
+    pub fn new(art: &Art, background: bool) -> Result<Self> {
+        Ok(Self {
+            canvas: surface(art, background, art.w, art.h)?,
+        })
+    }
+
+    /// The caller has already selected which strokes to include, even hidden ones.
+    fn with_group<T>(
+        &mut self,
+        layers: &[&Layer],
+        write: impl FnOnce(&tiny_skia::Pixmap, tiny_skia::IntRect) -> Result<T>,
+    ) -> Result<T> {
+        let area = detail_area(self.canvas.width(), self.canvas.height(), layers)?;
+        let original = self.canvas.clone_rect(area).context("截图区域无效")?;
+        for layer in layers.iter().rev() {
+            draw_stroke(&mut self.canvas, layer, tiny_skia::Transform::identity());
+        }
+        let result = write(&self.canvas, area);
+        let stride = self.canvas.width() as usize;
+        let width = area.width() as usize;
+        let offset = area.y() as usize * stride + area.x() as usize;
+        for (row, pixels) in original.pixels().chunks_exact(width).enumerate() {
+            let start = offset + row * stride;
+            self.canvas.pixels_mut()[start..start + width].copy_from_slice(pixels);
+        }
+        result
+    }
+
+    pub fn save_group(&mut self, path: &Path, layers: &[&Layer]) -> Result<()> {
+        self.with_group(layers, |pix, _| Ok(pix.save_png(path)?))
+    }
+
+    pub fn save_detail(&mut self, path: &Path, layers: &[&Layer]) -> Result<(u32, u32)> {
+        let detail = self.with_group(layers, |pix, area| {
+            pix.clone_rect(area).context("截图区域无效")
+        })?;
+        save_detail(path, detail)
+    }
+}
+
+fn detail_area(w: u32, h: u32, layers: &[&Layer]) -> Result<tiny_skia::IntRect> {
     let mut bounds = egui::Rect::NOTHING;
-    for layer in doc.layers.iter().filter(|l| l.visible) {
+    for layer in layers {
         bounds = bounds.union(layer.bounds().expand(layer.width));
     }
     let pad = (bounds.size().max_elem() * 0.12).max(12.);
-    let frame = egui::Rect::from_min_max(P::ZERO, P::new(a.w as f32, a.h as f32));
+    let frame = egui::Rect::from_min_max(P::ZERO, P::new(w as f32, h as f32));
     let b = bounds.expand(pad).intersect(frame);
     let b = if b.is_positive() { b } else { frame };
     let x = b.min.x.floor() as i32;
     let y = b.min.y.floor() as i32;
     let w = b.max.x.ceil() as u32 - x as u32;
     let h = b.max.y.ceil() as u32 - y as u32;
-    let area = tiny_skia::IntRect::from_xywh(x, y, w, h).context("无效的截图区域")?;
-    let detail = render(a, doc, a.w, a.h)?
-        .clone_rect(area)
-        .context("截图区域无效")?;
+    tiny_skia::IntRect::from_xywh(x, y, w, h).context("无效的截图区域")
+}
+
+fn save_detail(path: &Path, detail: tiny_skia::Pixmap) -> Result<(u32, u32)> {
+    let (w, h) = (detail.width(), detail.height());
     if w.max(h) > 1650 {
         let pixels = image::RgbaImage::from_raw(w, h, detail.take()).context("像素数据不完整")?;
         let mut small = image::DynamicImage::ImageRgba8(pixels)
@@ -512,10 +559,9 @@ pub fn preview(a: &Art, d: &Doc) -> Result<String> {
     Ok(B64.encode(bytes))
 }
 
-fn render(a: &Art, d: &Doc, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
+fn surface(a: &Art, background: bool, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
     use tiny_skia::*;
-    let tr = Transform::from_scale(w as f32 / a.w as f32, h as f32 / a.h as f32);
-    let mut pix = if d.bg {
+    if background {
         let image = image::load_from_memory(&a.bytes)?;
         let image = if (w, h) == (a.w, a.h) {
             image
@@ -523,17 +569,23 @@ fn render(a: &Art, d: &Doc, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
             image.thumbnail_exact(w, h)
         };
         let mut bytes = image.into_rgba8().into_raw();
-        for c in bytes.chunks_exact_mut(4) {
+        for c in bytes.as_chunks_mut::<4>().0 {
             if c[3] != 255 {
                 for i in 0..3 {
                     c[i] = (c[i] as u16 * c[3] as u16 / 255) as u8
                 }
             }
         }
-        Pixmap::from_vec(bytes, IntSize::from_wh(w, h).unwrap()).context("底图")?
+        Pixmap::from_vec(bytes, IntSize::from_wh(w, h).unwrap()).context("底图")
     } else {
-        Pixmap::new(w, h).context("内存不足")?
-    };
+        Pixmap::new(w, h).context("内存不足")
+    }
+}
+
+fn render(a: &Art, d: &Doc, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
+    use tiny_skia::*;
+    let tr = Transform::from_scale(w as f32 / a.w as f32, h as f32 / a.h as f32);
+    let mut pix = surface(a, d.bg, w, h)?;
     let mut source = Source::default();
     for l in d.layers.iter().rev().filter(|l| l.visible) {
         if l.mark != Mark::Stroke {
@@ -549,36 +601,41 @@ fn render(a: &Art, d: &Doc, w: u32, h: u32) -> Result<tiny_skia::Pixmap> {
             }
             continue;
         }
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(
-            (l.color >> 16) as u8,
-            (l.color >> 8) as u8,
-            l.color as u8,
-            255,
-        );
-        let stroke = Stroke {
-            width: l.width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        };
-        for line in l.lines.iter() {
-            let mut path = PathBuilder::new();
-            if let Some(a) = line.points.first() {
-                path.move_to(a.x, a.y);
-                if line.points.len() == 1 {
-                    path.line_to(a.x + 0.002, a.y)
-                }
-                for b in &line.points[1..] {
-                    path.line_to(b.x, b.y)
-                }
-                if let Some(q) = path.finish() {
-                    pix.stroke_path(&q, &paint, &stroke, tr, None)
-                }
+        draw_stroke(&mut pix, l, tr);
+    }
+    Ok(pix)
+}
+
+fn draw_stroke(pix: &mut tiny_skia::Pixmap, l: &Layer, tr: tiny_skia::Transform) {
+    use tiny_skia::*;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(
+        (l.color >> 16) as u8,
+        (l.color >> 8) as u8,
+        l.color as u8,
+        255,
+    );
+    let stroke = Stroke {
+        width: l.width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    for line in l.lines.iter() {
+        let mut path = PathBuilder::new();
+        if let Some(a) = line.points.first() {
+            path.move_to(a.x, a.y);
+            if line.points.len() == 1 {
+                path.line_to(a.x + 0.002, a.y)
+            }
+            for b in &line.points[1..] {
+                path.line_to(b.x, b.y)
+            }
+            if let Some(q) = path.finish() {
+                pix.stroke_path(&q, &paint, &stroke, tr, None)
             }
         }
     }
-    Ok(pix)
 }
 pub fn path_root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")

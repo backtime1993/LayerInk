@@ -28,8 +28,17 @@ pub struct Line {
     pub raw: Option<String>,
 }
 impl Line {
+    pub const POINT_LIMIT: usize = 1_500_000;
+
     pub fn new(points: Vec<P>) -> Self {
         Self { points, raw: None }
+    }
+    /// Append a cubic with the same subdivision as imported SVG paths.
+    pub fn push_cubic(&mut self, b: P, c: P, d: P) {
+        if let Some(&a) = self.points.last() {
+            self.raw = None;
+            cubic(&mut self.points, a, b, c, d, 0);
+        }
     }
     pub fn path(&self) -> String {
         if let Some(raw) = &self.raw {
@@ -110,7 +119,10 @@ pub fn parse_d(d: &str, scale: f32, off: P) -> Result<Vec<Line>> {
                 }
             }
         }
-        ensure!(pts.len() < 1_500_000 && out.len() < 20000, "路径过长");
+        ensure!(
+            pts.len() < Line::POINT_LIMIT && out.len() < 20000,
+            "路径过长"
+        );
     }
     if !pts.is_empty() {
         out.push(Line::new(pts))

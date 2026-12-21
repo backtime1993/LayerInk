@@ -14,18 +14,17 @@ pub(super) struct Row {
     pub(super) note: String,
 }
 pub(super) fn screenshot(
-    art: &Art,
-    doc: &Doc,
+    renderer: &mut GroupRenderer,
     group: &Group,
     form: &Form,
     path: &Path,
 ) -> Result<Row> {
-    let (width, height) = layerink::project::export_detail(path, art, doc)?;
+    let (width, height) = renderer.save_detail(path, &group.layers)?;
     Ok(Row {
         path: path.into(),
         width,
         height,
-        name: group.name.clone(),
+        name: group.name.to_owned(),
         count: group.layers.len(),
         note: form
             .notes
