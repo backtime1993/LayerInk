@@ -315,7 +315,7 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mark.png")).unwrap();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("层绘    ·    彩线分层    /    贝塞尔与部件编辑版    ·    分组导出")
+            .with_title("层绘")
             .with_icon(icon)
             .with_inner_size([1440., 920.])
             .with_min_inner_size([1024., 640.])
