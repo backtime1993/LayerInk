@@ -63,6 +63,14 @@ pub fn catalog(read_only: bool) -> Vec<V> {
         false,
     ));
 
+    let mut refine = target.clone();
+    refine["id"] = number.clone();
+    refine["parts"] = json!({"type":"array","minItems":2,"maxItems":32,"items":{
+        "type":"object","properties":{"name":field,"d":{"type":"string","minLength":1,"maxLength":65536}},
+        "required":["name","d"],"additionalProperties":false
+    }});
+    list.push(tool("refine","按底图与指定图层 paths 提交拆细预览。每个子部件提供名称、原图坐标的独立闭合 SVG 路径。仅供预览，由用户确认替换，不调用 apply 或保存。",refine,&["session","rev","id","parts"],false));
+
     let mut apply = target.clone();
     let string = json!({"type":"string"});
     let float = json!({"type":"number"});
@@ -139,6 +147,11 @@ fn request(name: &str, schema: &V, args: &V) -> Result<V> {
         "layerink_propose" => {
             req["parts"] = args["parts"].clone();
             "propose"
+        }
+        "layerink_refine" => {
+            req["id"] = args["id"].clone();
+            req["parts"] = args["parts"].clone();
+            "refine"
         }
         "layerink_apply" => {
             let ops = args["ops"].as_array().context("ops 必须为数组")?;
@@ -260,6 +273,20 @@ mod tests {
                 json!({"session":"1-1","rev":1,"action":"undo"})
             )
             .is_ok()
+        );
+        let args = json!({"session":"1-1","rev":3,"id":5,"parts":[
+            {"name":"上","d":"M1 1 H8 V10 Z"},{"name":"下","d":"M1 1 L8 10 H1 Z"}]});
+        let proposal = req("layerink_refine", args.clone()).unwrap();
+        assert_eq!(proposal["action"], "refine");
+        assert_eq!(proposal["parts"], args["parts"]);
+        assert_eq!(proposal["id"], 5);
+        assert!(!catalog(true).iter().any(|t| t["name"] == "layerink_refine"));
+        assert!(
+            req(
+                "layerink_refine",
+                json!({"session":"1-1","rev":1,"parts":[]})
+            )
+            .is_err()
         );
         let mut d = json!({"path":"temp/private/project.svg"});
         reduce_path(&mut d);

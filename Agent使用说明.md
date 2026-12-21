@@ -36,10 +36,27 @@ codex mcp add layerink -- (Resolve-Path -LiteralPath '.\层绘助手.exe').Path 
 | artwork | 看纯底图，由当前 Agent 亲自识别。禁止调用本地模型 |
 | preview | 看含可见彩线的合成图。两种预览最长边均为 1600 像素 |
 | propose | 传 parts 供用户勾选。只要建议时到此停止 |
+| refine | 传 rev、id 和 2 到 32 个带 name、d 的子部件。仅提交拆细预览 |
 | apply | 用户要求编辑时传 ops。已有层必须指定 id，一批可一次撤销 |
 | view | action 传 pick 或 focus 并指定 id。unpin 解除聚焦 |
 | history | action 传 undo 或 redo。核对是否会影响用户改动 |
 | save | 仅在用户要求保存时传 confirm=true。会保存已有 SVG 的全部改动 |
+
+**拆细所选部件**　先用 `inspect` 核对会话、图层 id、原图尺寸、版本和路径。看过 `artwork` 后，使用 `layerink_refine` 传入 session、rev、id、parts。每项使用不同的名称和单条闭合 SVG 路径。让用户核对覆盖范围与遮挡关系。返回的 `suggested` 表示建议数，`pending_refine` 为 true 表示待确认。用户确认前，文档及版本号保持不变。
+
+没有新版 MCP 时，可用本地 `层绘助手.exe live 会话编号 建议.json` 或「拆细 → 读取建议文件」打开同一份建议。以下为示例，使用时须按目标工程填写版本、编号与原图坐标。
+
+```json
+{
+  "action": "refine",
+  "rev": 1,
+  "id": 3,
+  "parts": [
+    {"name": "上半部", "d": "M10 10 H110 V60 Q60 40 10 60 Z"},
+    {"name": "下半部", "d": "M10 60 Q60 40 110 60 V110 H10 Z"}
+  ]
+}
+```
 
 **只建议**　按可见内容与已有层去重，每项只写分组和名称。提交后等用户确认，勿直接建层或保存。
 

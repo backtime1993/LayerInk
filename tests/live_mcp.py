@@ -63,7 +63,11 @@ async def main(exe, pid, scratch):
         raw = await call(s, "artwork", session=key, rev=state["rev"])
         assert raw != before
     async with client(exe) as s:
-        assert len((await s.list_tools()).tools) == 9
+        names = {t.name for t in (await s.list_tools()).tools}
+        assert names == {"layerink_" + key for key in (
+            "sessions", "inspect", "artwork", "preview", "propose", "refine",
+            "apply", "view", "history", "save"
+        )}
         async def run(name, **kw):
             return await call(s, name, session=key, **kw)
         rev = state["rev"]
@@ -89,11 +93,17 @@ async def main(exe, pid, scratch):
         assert not (await run("save", rev=r, confirm=True))["dirty"]
         disk = json.loads(subprocess.check_output([exe, "inspect", scratch]))
         assert disk["count"] == edit["count"] and any(x["name"] == "测试彩线" for x in disk["layers"])
+        # A split preview must not accept open paths or mutate the original.
+        await run("refine", rev=r, id=layer, failed=True, parts=[
+            dict(name="左", d="M60 60 L430 60 L430 140"),
+            dict(name="右", d="M430 140 H800 V220 H430 Z"),
+        ])
+        assert not (await run("inspect"))["pending_refine"]
         suggestion = await run("propose", rev=r, parts=[dict(group="测试", name="星形徽章")])
         assert suggestion["suggested"] == 1 and suggestion["pending_suggestions"]
         after = await run("inspect")
         assert after["rev"] == r and not after["dirty"] and after["count"] == edit["count"]
-        print("MCP SDK: all 9 tools, read-only, atomic error, images, stale revision, save and review OK")
+        print("MCP SDK: all 10 tools, read-only, atomic error, images, stale revision, save and review OK")
 
 
 if __name__ == "__main__":

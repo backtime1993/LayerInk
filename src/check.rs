@@ -1,3 +1,4 @@
+mod layer_tree;
 use super::*;
 use layerink::agent::apply;
 use serde_json::json;
@@ -321,15 +322,22 @@ fn transform_cancel_locks_and_curve_preservation() {
     assert_eq!(e.h.doc.get(1).unwrap().lines[0].points[0], pos2(26., 59.));
     assert_eq!(e.h.rev, 2);
 }
+// The list starts after the two contour actions and one group header.
+fn first_layer_y(c: &Context) -> f32 {
+    widget(c, "contour-merge").bottom() + 63.
+}
+fn second_layer_y(c: &Context) -> f32 {
+    first_layer_y(c) + 34.
+}
 #[test]
 fn ui_clicks() {
     let (c, mut e) = setup();
     let n = e.h.doc.layers.len();
-    click(&c, &mut e, 1126., 207.);
+    click(&c, &mut e, 1126., first_layer_y(&c));
     assert!(!e.h.doc.get(1).unwrap().visible, "eye toggled");
-    click(&c, &mut e, 1126., 207.);
+    click(&c, &mut e, 1126., first_layer_y(&c));
     assert!(e.h.doc.get(1).unwrap().visible);
-    click(&c, &mut e, 1225., 241.);
+    click(&c, &mut e, 1225., second_layer_y(&c));
     assert_eq!(e.h.doc.active, 2);
     click(&c, &mut e, 69., 81.);
     assert_eq!(e.mode, Tool::New);
@@ -802,7 +810,7 @@ fn annotation_buttons_draw_independent_layers_and_roundtrip() {
     .enumerate()
     {
         let x =
-            273. + i as f32 * 38. + if i >= 5 { 10. } else { 0. } + if i >= 9 { 10. } else { 0. };
+            311. + i as f32 * 38. + if i >= 5 { 10. } else { 0. } + if i >= 9 { 10. } else { 0. };
         click(&c, &mut e, x, 82.);
         assert_eq!(e.mode, Tool::Mark(k));
         match k {
@@ -1205,7 +1213,7 @@ fn panels_keep_normal_color_through_drawing_and_transform() {
     attach_path(&mut e, 1, "M45 80 H120 V150 Z");
     e.start_transform();
     run(&mut e);
-    click(&c, &mut e, 1126., 207.);
+    click(&c, &mut e, 1126., first_layer_y(&c));
     assert!(e.h.doc.get(1).unwrap().visible);
 }
 
@@ -1313,7 +1321,7 @@ fn context_delete_targets_clicked_row_and_undo_restores_it() {
     e.pin(1, false);
     e.solo = Some(1);
     let before = svg(&e.art, &e.h.doc);
-    open_row_menu(&c, &mut e, pos2(1220., 241.));
+    open_row_menu(&c, &mut e, pos2(1220., second_layer_y(&c)));
     assert!(Popup::is_any_open(&c));
     assert_eq!(e.h.doc.active, 1);
     let b = menu_item(&c, 2).rect.center();
@@ -1335,17 +1343,17 @@ fn right_click_locked_layer_escape_and_delete_key_are_scoped() {
     let (c, mut e) = setup();
     e.h.doc.edit(2).unwrap().locked = true;
     let before = svg(&e.art, &e.h.doc);
-    open_row_menu(&c, &mut e, pos2(1409., 241.));
+    open_row_menu(&c, &mut e, pos2(1409., second_layer_y(&c)));
     let b = menu_item(&c, 2).rect.center();
     click(&c, &mut e, b.x, b.y);
     assert!(svg(&e.art, &e.h.doc) == before);
-    open_row_menu(&c, &mut e, pos2(1225., 241.));
+    open_row_menu(&c, &mut e, pos2(1225., second_layer_y(&c)));
     key(&c, &mut e, Key::Delete);
     assert!(svg(&e.art, &e.h.doc) == before);
     key(&c, &mut e, Key::Escape);
     assert!(!Popup::is_any_open(&c));
     e.h.doc.edit(2).unwrap().locked = false;
-    open_row_menu(&c, &mut e, pos2(1125., 241.));
+    open_row_menu(&c, &mut e, pos2(1125., second_layer_y(&c)));
     assert!(e.h.doc.get(2).unwrap().visible);
     key(&c, &mut e, Key::Delete);
     assert!(e.h.doc.get(2).is_err());
@@ -1363,7 +1371,7 @@ fn right_click_search_results_and_non_layer_rows() {
     e.h.doc.edit(id).unwrap().name = "仅此一层".into();
     e.filter = "仅此一层".into();
     frame(&c, &mut e, vec![]);
-    open_row_menu(&c, &mut e, pos2(1170., 207.));
+    open_row_menu(&c, &mut e, pos2(1170., first_layer_y(&c)));
     let p = menu_item(&c, id).rect.center();
     click(&c, &mut e, p.x, p.y);
     assert!(e.h.doc.get(id).is_err());
@@ -1646,4 +1654,472 @@ fn psd_background_cancel_failure_and_success_preserve_work() {
     assert_eq!((e.art.w, e.art.h), (40, 20));
     assert_eq!(fs::read(&path).unwrap(), file);
     fs::remove_file(path).unwrap();
+}
+#[test]
+fn nodes_drag_preview_undo_and_persistence() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M30 100Q70 25 110 100C140 180 180 160 205 100Z");
+    attach_path(&mut e, 2, "M23 25L68 30");
+    let other = e.h.doc.get(2).unwrap().lines.clone();
+    e.pin(1, true);
+    let original = svg(&e.art, &e.h.doc);
+    click(&c, &mut e, 257., 82.);
+    assert_eq!(e.mode, Tool::Nodes);
+    let a = canvas_point(&e, pos2(110., 100.));
+    let b = canvas_point(&e, pos2(124., 108.));
+    frame(&c, &mut e, vec![Event::PointerMoved(a), press(a, true)]);
+    frame(&c, &mut e, vec![Event::PointerMoved(b)]);
+    assert!(e.nodes.dragging());
+    assert_ne!(
+        e.nodes.preview().unwrap().lines[0].path(),
+        e.h.doc.selected().unwrap().lines[0].path()
+    );
+    assert_eq!(svg(&e.art, &e.h.doc), original);
+    let rev = e.h.rev;
+    assert!(e.agent_action(&json!({"action":"save","rev":rev})).is_err());
+    key(&c, &mut e, Key::Escape);
+    frame(&c, &mut e, vec![press(b, false)]);
+    assert_eq!(svg(&e.art, &e.h.doc), original);
+    assert!(!e.nodes.dragging() && e.mode == Tool::Pick);
+    key(&c, &mut e, Key::D);
+    transform_drag(&c, &mut e, a, b);
+    assert_eq!(e.h.rev, rev + 1);
+    let result = svg(&e.art, &e.h.doc);
+    let reopened = parse(&result).unwrap();
+    let line = &reopened.doc.get(1).unwrap().lines[0];
+    assert!(line.path().contains('C') && line.path().ends_with('Z'));
+    assert!(
+        line.points
+            .iter()
+            .any(|v| v.distance(pos2(124., 108.)) < 0.01)
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &other,
+        &e.h.doc.get(2).unwrap().lines
+    ));
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(svg(&e.art, &e.h.doc), original);
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(svg(&e.art, &e.h.doc), result);
+}
+
+#[test]
+fn nodes_double_click_entry_split_and_delete_only_current_stroke() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M22 50L208 50 M22 175L208 175");
+    e.switch(Tool::Pick);
+    let n = e.h.doc.layers.len();
+    let a = canvas_point(&e, pos2(140., 175.));
+    click(&c, &mut e, a.x, a.y);
+    click(&c, &mut e, a.x, a.y);
+    assert_eq!(e.mode, Tool::Nodes);
+    assert_eq!(e.h.rev, 1);
+    let first = e.h.doc.get(1).unwrap().lines[0].path();
+    let b = canvas_point(&e, pos2(105., 175.));
+    // Separate the two double-click gestures.
+    for _ in 0..35 {
+        frame(&c, &mut e, vec![]);
+    }
+    click(&c, &mut e, b.x, b.y);
+    click(&c, &mut e, b.x, b.y);
+    assert_eq!(e.h.rev, 2);
+    assert_eq!(e.h.doc.get(1).unwrap().lines[1].points.len(), 3);
+    key(&c, &mut e, Key::Delete);
+    key(&c, &mut e, Key::Delete);
+    assert_eq!(e.h.doc.layers.len(), n);
+    assert_eq!(e.h.doc.get(1).unwrap().lines[0].path(), first);
+    assert_eq!(e.h.doc.get(1).unwrap().lines[1].points.len(), 2);
+    assert_eq!(e.h.rev, 3);
+    assert!(!e.h.doc.get(1).unwrap().lines[1].path().ends_with('Z'));
+}
+
+#[test]
+fn nodes_respect_visibility_lock_and_drag_scope() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M22 50L110 80L208 50");
+    e.pin(1, true);
+    key(&c, &mut e, Key::D);
+    e.h.doc.edit(1).unwrap().locked = true;
+    key(&c, &mut e, Key::Delete);
+    assert_eq!(e.h.rev, 1);
+    e.h.doc.edit(1).unwrap().locked = false;
+    e.h.doc.edit(1).unwrap().visible = false;
+    key(&c, &mut e, Key::Delete);
+    assert_eq!(e.h.rev, 1);
+    assert_eq!(e.h.doc.get(1).unwrap().lines[0].points.len(), 3);
+}
+
+// Set LAYERINK_TEST_SVG to exercise an arbitrary local project without writing to it.
+#[test]
+fn node_handle_roundtrip_on_native_project() {
+    use layerink::{markup::Mark, model::P};
+    use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
+    let c = Context::default();
+    style::init(&c);
+    let path = std::env::var_os("LAYERINK_TEST_SVG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("assets/demo.svg"));
+    let proj = load(&path).unwrap();
+    let mut e = Editor::new(&c, path.clone(), proj, Instant::now(), false, false);
+    settle(&c, &mut e);
+    let filter = std::env::var("LAYERINK_TEST_LAYER").ok();
+    let mut exercised = 0;
+    for layer in e.h.doc.layers.clone() {
+        if layer.mark != Mark::Stroke
+            || layer.editable().is_err()
+            || filter.as_ref().is_some_and(|name| name != &layer.name)
+        {
+            continue;
+        }
+        let Some(line) = layer.lines.first() else {
+            continue;
+        };
+        let Some(raw) = line.raw.as_deref() else {
+            continue;
+        };
+        let mut path_segments = SimplifyingPathParser::from(raw);
+        let Some(Ok(MoveTo { x, y })) = path_segments.next() else {
+            continue;
+        };
+        let anchor = pos2(x as f32, y as f32);
+        let handle = match path_segments.next() {
+            Some(Ok(CurveTo { x1, y1, .. })) => pos2(x1 as f32, y1 as f32),
+            Some(Ok(Quadratic { x1, y1, .. })) => anchor.lerp(pos2(x1 as f32, y1 as f32), 2. / 3.),
+            _ => continue,
+        };
+        if handle.distance(anchor) < 1. {
+            continue;
+        }
+        e.focus(layer.id);
+        settle(&c, &mut e);
+        e.start_nodes(Some(anchor));
+        let original = svg(&e.art, &e.h.doc);
+        let from = canvas_point(&e, handle);
+        let to = from + vec2(12., -9.);
+        let prev = e.h.rev;
+        transform_drag(&c, &mut e, from, to);
+        assert_eq!(e.h.rev, prev + 1, "{}", layer.name);
+        let edited = svg(&e.art, &e.h.doc);
+        let loaded = parse(&edited).unwrap();
+        let rebuilt = &loaded.doc.get(layer.id).unwrap().lines[0];
+        assert!(rebuilt.points.first().unwrap().distance(anchor) < 0.001);
+        let mut pieces = SimplifyingPathParser::from(rebuilt.raw.as_deref().unwrap());
+        let Some(Ok(CurveTo { x1, y1, .. })) = pieces.nth(1) else {
+            panic!("missing cubic")
+        };
+        let actual = P::new(x1 as f32, y1 as f32);
+        assert!(actual.distance(handle + (to - from) / e.zoom) < 0.002);
+        assert_eq!(loaded.doc.layers.len(), e.h.doc.layers.len());
+        let mut restored = loaded.doc;
+        *restored.edit(layer.id).unwrap() = layer.clone();
+        assert!(svg(&loaded.art, &restored) == original);
+        shortcut(&c, &mut e, Key::Z, false);
+        assert!(svg(&e.art, &e.h.doc) == original);
+        println!(
+            "{} | {} | {} layers | one handle moved, other layers intact, undo OK",
+            path.display(),
+            layer.name,
+            e.h.doc.layers.len()
+        );
+        exercised += 1;
+        break;
+    }
+    assert_eq!(exercised, 1);
+}
+
+#[test]
+fn contour_merge_ui_preserves_curves_and_undo() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M20 30 C40 10 80 10 100 30 L100 100 L20 100 Z");
+    attach_path(&mut e, 2, "M60 50 L60 120 L135 120 Q160 90 135 50 Z");
+    attach_path(&mut e, 3, "M80 75 L86 75 L86 81 L80 81 Z");
+    let old = svg(&e.art, &e.h.doc);
+    let count = e.h.doc.layers.len();
+    settle(&c, &mut e);
+    tap(&c, &mut e, "contour-merge");
+    tap(&c, &mut e, ("contour-row", 2_u64));
+    tap(&c, &mut e, ("contour-row", 3_u64));
+    tap(&c, &mut e, "contour-before");
+    tap(&c, &mut e, "contour-after");
+    assert_eq!(e.h.rev, 1);
+    assert_eq!(svg(&e.art, &e.h.doc), old);
+    tap(&c, &mut e, "dialog-apply");
+    assert_eq!(e.h.doc.layers.len(), count - 2);
+    assert_eq!(e.h.rev, 2);
+    assert_eq!(e.mode, Tool::Nodes);
+    let merged = &e.h.doc.get(1).unwrap();
+    assert_eq!(merged.lines.len(), 1);
+    let d = merged.lines[0].path();
+    assert!(d.ends_with('Z') && d.contains('C'), "{d}");
+    assert!(!merged.hit(pos2(60., 80.), 1.));
+    assert!(merged.hit(pos2(89., 120.), 1.));
+    let after = svg(&e.art, &e.h.doc);
+    let reopened = parse(&after).unwrap();
+    assert_eq!(reopened.doc.get(1).unwrap().lines[0].path(), d);
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(svg(&e.art, &e.h.doc), old);
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(svg(&e.art, &e.h.doc), after);
+}
+
+fn test_refinement() -> serde_json::Value {
+    json!({"action":"refine","id":1,"rev":1,"parts":[
+        {"name":"上缘","d":"M10 10 H110 V60 Q50 40 10 60 Z"},
+        {"name":"底边","d":"M10 60 Q50 40 110 60 V110 H10 Z"}
+    ]})
+}
+
+#[test]
+fn refine_stages_closed_paths_before_atomic_replace() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M10 10 H110 V110 H10 Z");
+    let old = svg(&e.art, &e.h.doc);
+    let count = e.h.doc.layers.len();
+    let base = e.h.doc.get(1).unwrap().clone();
+    let next = e.h.doc.next;
+    tap(&c, &mut e, "contour-refine");
+    assert!(e.dialog() && e.mail.is_none());
+    tap(&c, &mut e, "dialog-cancel");
+    let req = test_refinement();
+    for cancel in [true, false] {
+        let ret = e.agent_action(&req).unwrap();
+        assert_eq!(ret["suggested"], 2);
+        assert_eq!(ret["pending_refine"], true);
+        assert!(!e.h.dirty());
+        assert_eq!(old, svg(&e.art, &e.h.doc));
+        assert!(
+            e.agent_action(&json!({"action":"apply","rev":1,"ops":[{"op":"delete","id":1}]}))
+                .is_err()
+        );
+        settle(&c, &mut e);
+        if cancel {
+            tap(&c, &mut e, "dialog-cancel");
+        }
+    }
+    tap(&c, &mut e, "dialog-apply");
+    assert_eq!(e.h.rev, 2);
+    assert!(e.h.doc.get(1).is_err());
+    assert_eq!(e.h.doc.layers.len(), count + 1);
+    assert_eq!(e.h.doc.next, next + 2);
+    assert_eq!(e.h.doc.active, next);
+    let after = svg(&e.art, &e.h.doc);
+    let reopened = parse(&after).unwrap();
+    for n in 0..2 {
+        let child = &reopened.doc.layers[n];
+        assert_eq!(child.group, base.group);
+        assert_eq!(child.width, base.width);
+        assert_eq!(
+            child.lines[0].path(),
+            req["parts"][n]["d"].as_str().unwrap()
+        );
+    }
+    shortcut(&c, &mut e, Key::Z, false);
+    assert!(!e.h.dirty() && e.h.doc.get(1).is_ok() && e.h.doc.get(next).is_err());
+    assert_eq!(
+        e.h.doc.get(1).unwrap().lines[0].path(),
+        base.lines[0].path()
+    );
+    shortcut(&c, &mut e, Key::Y, false);
+    assert_eq!(after, svg(&e.art, &e.h.doc));
+}
+
+#[test]
+fn refine_rejects_unsafe_or_invalid_suggestions_without_edits() {
+    let (_c, mut e) = setup();
+    attach_path(&mut e, 1, "M10 10 H110 V110 H10 Z");
+    let mut req = test_refinement();
+    for (key, val) in [("rev", 2), ("id", 9999)] {
+        let mut bad = req.clone();
+        bad[key] = json!(val);
+        assert!(e.agent_action(&bad).is_err());
+    }
+    for d in [
+        "M20 20 L50 30",
+        "M10 20 Z",
+        "M1000 1000 H1200 V1300 Z",
+        "M5 5 L10 5 V10Z M20 20 H25 V25Z",
+        "M10 10 H110 V60 Q50 40 10 60 Z",
+        "invalid",
+    ] {
+        req["parts"][1]["d"] = json!(d);
+        assert!(e.agent_action(&req).is_err(), "{d}");
+    }
+    e.h.doc.edit(1).unwrap().locked = true;
+    assert!(e.agent_action(&test_refinement()).is_err());
+    assert!(e.parts.is_none() && !e.h.dirty());
+}
+
+#[test]
+fn merge_tree_keeps_order_checks_and_local_navigation() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M10 10 H90 V90 H10 Z");
+    attach_path(&mut e, 2, "M60 10 H140 V90 H60 Z");
+    attach_path(&mut e, 3, "M40 10 H80 V100 H40 Z");
+    attach_path(&mut e, 4, "M50 10 H100 V100 H50 Z");
+    e.h.doc.edit(3).unwrap().locked = true;
+    e.h.doc.edit(4).unwrap().visible = false;
+    let hidden = e.hidden.clone();
+    let first_group = e.h.doc.layers[0].group.clone();
+    let original = svg(&e.art, &e.h.doc);
+    tap(&c, &mut e, "contour-merge");
+    let group = ("contour-group", 0_usize);
+    let row = |id: u64| ("contour-row", id);
+    let first = widget(&c, row(1));
+    for id in 2..=4 {
+        assert_eq!(
+            widget(&c, row(id)).top() - first.top(),
+            35. * (id - 1) as f32
+        );
+    }
+    // Locked, hidden and the main layer are visible but do not toggle.
+    for id in [1, 3, 4, 2] {
+        tap(&c, &mut e, row(id));
+    }
+    tap(&c, &mut e, group);
+    assert!(c.read_response(Id::new(row(1))).is_none());
+    let search = widget(&c, group).center() - vec2(0., 42.);
+    click(&c, &mut e, search.x, search.y);
+    frame(&c, &mut e, vec![Event::Text(first_group)]);
+    settle(&c, &mut e);
+    assert!(c.read_response(Id::new(row(2))).is_some());
+    assert!(
+        c.read_response(Id::new(("contour-group", 4_usize)))
+            .is_none()
+    );
+    assert_eq!(e.hidden, hidden);
+    assert!(e.filter.is_empty());
+    assert!(original == svg(&e.art, &e.h.doc));
+    tap(&c, &mut e, "dialog-apply");
+    assert!(e.h.doc.get(1).is_ok() && e.h.doc.get(2).is_err());
+    assert!(e.h.doc.get(3).unwrap().locked && !e.h.doc.get(4).unwrap().visible);
+    assert_eq!(e.h.rev, 2);
+}
+
+#[test]
+fn refine_tree_previews_replacement_in_its_group_without_editing_the_editor() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M10 10 H110 V110 H10 Z");
+    let next = e.h.doc.next;
+    let before = svg(&e.art, &e.h.doc);
+    let hidden = e.hidden.clone();
+    e.agent_action(&test_refinement()).unwrap();
+    settle(&c, &mut e);
+    let r = |id: u64| ("contour-row", id);
+    assert!(c.read_response(Id::new(r(1))).is_none());
+    let y = widget(&c, r(next)).center().y;
+    assert_eq!(widget(&c, r(next + 1)).center().y, y + 35.);
+    assert_eq!(widget(&c, r(2)).center().y, y + 70.);
+    tap(&c, &mut e, ("contour-group", 0_usize));
+    assert!(c.read_response(Id::new(r(next))).is_none());
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(!e.dialog() && !e.h.dirty());
+    assert_eq!(e.hidden, hidden);
+    assert!(before == svg(&e.art, &e.h.doc));
+}
+
+#[test]
+fn export_options_share_default_and_never_change_document() {
+    let (c, mut e) = setup();
+    attach_path(&mut e, 1, "M10 10 H110 V110 H10 Z");
+    attach_path(&mut e, 2, "M60 20 H170 V150 H60 Z");
+    e.h.doc.edit(2).unwrap().visible = false;
+    e.solo = Some(1);
+    let before = svg(&e.art, &e.h.doc);
+    shortcut(&c, &mut e, Key::E, false);
+    settle(&c, &mut e);
+    assert!(e.delivery.as_ref().unwrap().skips_hidden());
+    tap(&c, &mut e, "group-export");
+    tap(&c, &mut e, "skip-hidden");
+    assert!(!e.delivery.as_ref().unwrap().skips_hidden());
+    tap(&c, &mut e, "doc-export");
+    assert!(!e.delivery.as_ref().unwrap().skips_hidden());
+    tap(&c, &mut e, "group-bg");
+    tap(&c, &mut e, "dialog-cancel");
+    assert!(!e.dialog() && e.solo == Some(1));
+    assert!(before == svg(&e.art, &e.h.doc));
+    e.export_ui(&c);
+    assert!(e.delivery.as_ref().unwrap().skips_hidden());
+}
+
+#[test]
+fn contour_real_project_roundtrip() {
+    let Some(file) = std::env::var_os("LAYERINK_CONTOUR_SVG") else {
+        return;
+    };
+    let path = PathBuf::from(file);
+    let c = Context::default();
+    style::init(&c);
+    let mut e = Editor::new(
+        &c,
+        path.clone(),
+        load(&path).unwrap(),
+        Instant::now(),
+        false,
+        false,
+    );
+    let ids = std::env::var("LAYERINK_CONTOUR_IDS")
+        .unwrap()
+        .split(',')
+        .map(|n| n.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    e.pin(ids[0], false);
+    settle(&c, &mut e);
+    let old = svg(&e.art, &e.h.doc);
+    let initial = e.h.doc.clone();
+    tap(&c, &mut e, "contour-merge");
+    for &id in &ids[1..] {
+        tap(&c, &mut e, ("contour-row", id));
+    }
+    tap(&c, &mut e, "dialog-apply");
+    let after = svg(&e.art, &e.h.doc);
+    let proj = parse(&after).unwrap();
+    assert_eq!(proj.doc.layers.len(), initial.layers.len() + 1 - ids.len());
+    let layer = proj.doc.get(ids[0]).unwrap();
+    assert_eq!(layer.lines.len(), 1);
+    let raw = layer.lines[0].path();
+    let cubic = raw.matches('C').count();
+    let quadratic = raw.matches('Q').count();
+    assert!(cubic + quadratic > 0 && raw.ends_with('Z'), "{raw}");
+    println!(
+        "{} / {} -> {} closed Bézier contour, {cubic} cubics and {quadratic} quadratics",
+        path.display(),
+        ids.len(),
+        layer.lines.len()
+    );
+    shortcut(&c, &mut e, Key::Z, false);
+    assert!(old == svg(&e.art, &e.h.doc));
+    let mut req = layerink::agent::read(&PathBuf::from(
+        std::env::var_os("LAYERINK_PROPOSAL").unwrap(),
+    ))
+    .unwrap();
+    req["rev"] = json!(e.h.rev);
+    let n = req["parts"].as_array().unwrap().len();
+    e.agent_action(&req).unwrap();
+    settle(&c, &mut e);
+    assert!(old == svg(&e.art, &e.h.doc));
+    tap(&c, &mut e, "dialog-apply");
+    let after = svg(&e.art, &e.h.doc);
+    let proj = parse(&after).unwrap();
+    assert_eq!(proj.doc.layers.len(), initial.layers.len() + n - 1);
+    assert!(proj.doc.get(ids[0]).is_err());
+    for l in initial.layers.iter().filter(|l| l.id != ids[0]) {
+        let next = proj.doc.get(l.id).unwrap();
+        assert!(
+            l.lines
+                .iter()
+                .map(|s| s.path())
+                .eq(next.lines.iter().map(|s| s.path()))
+        );
+    }
+    for i in 0..n {
+        let l = proj.doc.get(initial.next + i as u64).unwrap();
+        assert_eq!(l.lines[0].path(), req["parts"][i]["d"].as_str().unwrap());
+    }
+    shortcut(&c, &mut e, Key::Z, false);
+    assert_eq!(e.h.doc.layers.len(), initial.layers.len());
+    assert!(!e.h.dirty());
+    println!(
+        "{} -> {} children, reload, other paths, undo OK",
+        layer.name, n
+    );
 }

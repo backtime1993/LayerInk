@@ -1,4 +1,4 @@
-use crate::style::*;
+use crate::{layer_ops::Rename, style::*};
 use anyhow::{Context as AnyCtx, Result, bail, ensure};
 use egui::*;
 use layerink::{agent::*, model::*, project::*};
@@ -14,6 +14,7 @@ use std::{
 pub enum Tool {
     Mark(crate::annotations::Kind),
     Pick,
+    Nodes,
     New,
     Pen,
     Erase,
@@ -41,6 +42,7 @@ pub struct Editor {
     pub importing: Option<PsdImport>,
     pub import_error: Option<String>,
     pub ann: crate::annotations::Annotations,
+    pub nodes: crate::nodes::Nodes,
     pub transform: Option<crate::transform::Transform>,
     pub shade: crate::shade::Shade,
     pub selection: crate::selection::Selection,
@@ -66,7 +68,7 @@ pub struct Editor {
     pub reveal: bool,
     pub filter: String,
     pub parts: Option<crate::parts::Panel>,
-    pub rename: Option<(u64, String, String, bool)>,
+    pub rename: Option<(Rename, String, String, bool)>,
     pub toast: (String, Instant),
     pub pending: Option<Pending>,
     pub closing: bool,
@@ -79,7 +81,7 @@ pub struct Editor {
     pub start: Instant,
     pub first: bool,
     pub full: bool,
-    pub export_rx: Option<mpsc::Receiver<String>>,
+    pub delivery: Option<crate::delivery::Panel>,
     pub width_start: Option<Doc>,
     pub show_lines: bool,
     pub help: bool,
@@ -142,6 +144,7 @@ impl Editor {
             importing: None,
             import_error: None,
             ann: Default::default(),
+            nodes: Default::default(),
             transform: None,
             shade: if cfg!(test) {
                 Default::default()
@@ -185,12 +188,53 @@ impl Editor {
             start,
             first: true,
             full: false,
-            export_rx: None,
+            delivery: None,
             width_start: None,
             show_lines: true,
             help: false,
         };
         s.reset(c, p.ready);
+        if !cfg!(test)
+            && let Some(id) =
+                std::env::args().find_map(|a| a.strip_prefix("--nodes=")?.parse::<u64>().ok())
+            && s.h.doc.get(id).is_ok()
+        {
+            s.focus(id);
+            s.start_nodes(None);
+            // Leave context around the selected contour and space for the handles.
+            s.fit = s.fit.map(|r| r.expand(r.size().max_elem() * 0.35));
+        }
+        if !cfg!(test)
+            && std::env::args().any(|a| {
+                matches!(a.as_str(), "--export=groups" | "--export=feishu")
+                    || (qa && a == "--qa-export")
+            })
+        {
+            s.delivery = Some(crate::delivery::Panel::preview(&s));
+        }
+        if !cfg!(test)
+            && let Err(err) = s.contour_args()
+        {
+            s.note(err.to_string());
+        }
+        if qa
+            && let Some(ids) =
+                std::env::args().find_map(|s| s.strip_prefix("--qa-rows=").map(str::to_owned))
+        {
+            for id in ids.split(',').filter_map(|v| v.parse().ok()) {
+                if s.h.doc.get(id).is_ok() {
+                    s.pick_row(
+                        id,
+                        if s.selection.pinned.is_some() {
+                            Modifiers::CTRL
+                        } else {
+                            Modifiers::NONE
+                        },
+                    );
+                }
+            }
+            s.reveal = true;
+        }
         if qa && std::env::args().any(|s| s == "--qa-tools") {
             s.switch(Tool::Mark(crate::annotations::Kind::Arrow))
         }
@@ -227,6 +271,7 @@ impl Editor {
             .unwrap_or(1);
         self.img = None;
         self.transform = None;
+        self.nodes = Default::default();
         self.selection = Default::default();
         self.full = false;
         self.drag = None;
@@ -302,6 +347,8 @@ impl Editor {
         self.toast = (s.into(), Instant::now())
     }
     pub fn select(&mut self, id: u64) {
+        self.selection.extra.clear();
+        self.selection.anchor = None;
         if self.selection.pinned.is_some_and(|x| x != id) {
             self.unpin()
         }
@@ -357,6 +404,7 @@ impl Editor {
         let d = self.h.doc.clone();
         match self.h.doc.remove(id) {
             Ok(()) => {
+                self.selection.extra.remove(&id);
                 if d.active == id {
                     self.solo = None;
                     self.select(self.h.doc.active);
@@ -370,7 +418,12 @@ impl Editor {
     pub fn add(&mut self, copy: bool) {
         if !copy {
             let g = self.h.doc.selected().map_or("自定义", |l| l.group.as_str());
-            self.rename = Some((0, format!("新部件 {}", self.h.doc.next), g.into(), true));
+            self.rename = Some((
+                Rename::Layer(0),
+                format!("新部件 {}", self.h.doc.next),
+                g.into(),
+                true,
+            ));
             return;
         }
         let Some(mut layer) = self.h.doc.selected().cloned() else {
@@ -390,7 +443,11 @@ impl Editor {
     }
     pub fn edit_name(&mut self, id: u64) {
         if let Ok(l) = self.h.doc.get(id) {
-            self.rename = Some((id, l.name.clone(), l.group.clone(), true))
+            if l.locked {
+                self.note("图层已锁定，请先解锁");
+                return;
+            }
+            self.rename = Some((Rename::Layer(id), l.name.clone(), l.group.clone(), true))
         }
     }
     pub fn save(&mut self, ask: bool) -> Result<bool> {
@@ -448,44 +505,6 @@ impl Editor {
                 false
             }
         }
-    }
-    pub fn export_ui(&mut self, c: &Context) {
-        if self.export_rx.is_some() {
-            self.note("正在导出");
-            return;
-        }
-        let Some(mut p) = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name("彩线分层.png")
-            .save_file()
-        else {
-            return;
-        };
-        p.set_extension("png");
-        if p == self.source {
-            self.note("请使用不同文件名");
-            return;
-        }
-        let a = self.art.clone();
-        let mut d = self.h.doc.clone();
-        for l in &mut d.layers {
-            l.visible = self.show_lines && l.visible && self.solo.is_none_or(|id| id == l.id)
-        }
-        let (tx, rx) = mpsc::channel();
-        self.export_rx = Some(rx);
-        let c = c.clone();
-        std::thread::spawn(move || {
-            let text = match export(&p, &a, &d) {
-                Ok(()) => format!(
-                    "已导出  {}",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(e) => e.to_string(),
-            };
-            let _ = tx.send(text);
-            c.request_repaint();
-        });
-        self.note("正在后台导出可见图层…")
     }
     pub fn open_dialog(&mut self, c: &Context) {
         if let Some(p) = rfd::FileDialog::new()
@@ -559,19 +578,21 @@ impl Editor {
                     );
                 }
             }
-            "artwork" | "preview" | "propose" | "apply" | "undo" | "redo" | "save" | "focus"
-            | "pick" | "unpin" => {
+            "artwork" | "preview" | "propose" | "refine" | "apply" | "undo" | "redo" | "save"
+            | "focus" | "pick" | "unpin" => {
                 ensure!(
                     self.transform.is_none()
                         && self.ann.text.is_none()
                         && self.ann.draft.is_none()
                         && self.drag.is_none()
+                        && !self.nodes.dragging()
                         && self.selection.pending.is_none()
                         && self.width_start.is_none()
                         && self.importing.is_none()
                         && self.import_error.is_none()
                         && self.pending.is_none()
                         && self.parts.is_none()
+                        && self.delivery.is_none()
                         && self.rename.is_none()
                         && !self.help,
                     "用户正在编辑，请稍后重试"
@@ -584,6 +605,10 @@ impl Editor {
                     "artwork" => ret["png"] = json!(self.artwork_preview()?),
                     "preview" => {
                         ret["png"] = json!(layerink::project::preview(&self.art, &self.h.doc)?)
+                    }
+                    "refine" => {
+                        let id = v["id"].as_u64().context("请指定拆细图层 id")?;
+                        ret["suggested"] = json!(self.offer_refine(id, &v["parts"])?);
                     }
                     "propose" => ret["suggested"] = json!(self.suggest(&v["parts"])?),
                     "apply" => {
@@ -617,6 +642,7 @@ impl Editor {
         };
         ret["pending_suggestions"] =
             json!(matches!(&self.parts, Some(crate::parts::Panel::Review(_))));
+        ret["pending_refine"] = json!(self.reviewing_refine());
         ret["transforming"] = json!(self.transform.is_some());
         ret["rev"] = json!(self.h.rev);
         ret["dirty"] = json!(self.h.dirty());
@@ -666,10 +692,6 @@ impl Editor {
         }
         if self.rx.is_some() {
             c.request_repaint_after(std::time::Duration::from_millis(15))
-        }
-        if let Some(s) = self.export_rx.as_ref().and_then(|x| x.try_recv().ok()) {
-            self.export_rx = None;
-            self.note(s)
         }
         if let Some((reply, v)) = self.mail.as_ref().and_then(|m| m.rx.try_recv().ok()) {
             let msg = self

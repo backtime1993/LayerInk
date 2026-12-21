@@ -118,7 +118,8 @@ impl Editor {
         let transforming = self.transform.is_some();
         let poly = self.mode == Tool::Mark(Kind::Poly);
         let marking = self.ann.draft.is_some() && !poly;
-        let can_pan = self.transform.as_ref().is_none_or(|tx| !tx.dragging());
+        let can_pan =
+            !self.nodes.dragging() && self.transform.as_ref().is_none_or(|tx| !tx.dragging());
         if hover
             && !marking
             && can_pan
@@ -154,7 +155,12 @@ impl Editor {
             }
         }
         let selectable = |q: P| !transforming && hover && area.contains(q) && r.contains(q) && !pan;
-        if open
+        let nodes = self.mode == Tool::Nodes && !transforming;
+        if nodes {
+            if !self.dialog() && !Popup::is_any_open(&c) {
+                self.node_input(&resp, origin, hover && !pan);
+            }
+        } else if open
             || self.ann.draft.is_some()
             || self.drag.is_some()
             || self.selection.pending.is_some()
@@ -276,6 +282,7 @@ impl Editor {
         if let Some(mouse) = at.filter(|&q| selectable(q))
             && self.show_lines
             && self.drag.is_none()
+            && !nodes
             && (self.mode == Tool::Pick || alt)
         {
             candidates = hits(&self.h.doc, to_world(mouse), zoom, self.solo);
@@ -293,6 +300,14 @@ impl Editor {
                 .is_ok_and(|l| matches!(l.mark, layerink::markup::Mark::Text { .. }))
             {
                 self.begin_text(P::ZERO, Some(id))
+            } else if self.mode == Tool::Pick
+                && self
+                    .h
+                    .doc
+                    .get(id)
+                    .is_ok_and(|l| l.mark == layerink::markup::Mark::Stroke)
+            {
+                self.start_nodes(at.map(to_world))
             } else {
                 self.focus(id)
             }
@@ -330,6 +345,7 @@ impl Editor {
                         .as_ref()
                         .map(|tx| &tx.preview)
                         .filter(|l| l.id == id)
+                        .or_else(|| self.nodes.preview().filter(|l| l.id == id))
                         .or_else(|| self.h.doc.get(id).ok())
                 };
                 if let Some(id) = focus
@@ -341,7 +357,7 @@ impl Editor {
                         origin,
                         zoom,
                         self.shade,
-                        self.drag.is_some(),
+                        self.drag.is_some() || self.nodes.dragging(),
                         self.transform.as_ref(),
                     )
                 }
@@ -362,6 +378,7 @@ impl Editor {
                         l.id == self.h.doc.active && pin.is_none(),
                         false,
                         focus.map(|_| self.shade),
+                        nodes,
                     )
                 }
                 if let Some(id) = hovered.filter(|id| Some(*id) != pin)
@@ -376,6 +393,7 @@ impl Editor {
                         false,
                         true,
                         focus.map(|_| self.shade),
+                        nodes,
                     )
                 }
                 if let Some(id) = pin
@@ -390,6 +408,7 @@ impl Editor {
                         true,
                         hovered == pin,
                         None,
+                        nodes,
                     )
                 }
             }
@@ -422,6 +441,15 @@ impl Editor {
             tx.overlay(&p, origin, zoom);
             if pan && hover {
                 c.set_cursor_icon(CursorIcon::Grabbing)
+            }
+            return;
+        }
+        if self.mode == Tool::Nodes {
+            if self.show_lines && self.picked().is_some() {
+                self.draw_nodes(&p, origin);
+            }
+            if hover && pan {
+                c.set_cursor_icon(CursorIcon::Grabbing);
             }
             return;
         }

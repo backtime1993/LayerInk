@@ -1,3 +1,4 @@
+pub(crate) mod tree;
 use crate::{annotations::Kind, editor::*, style::*};
 use egui::*;
 use layerink::{agent::Mail, model::*};
@@ -19,6 +20,7 @@ impl Editor {
     pub fn dialog(&self) -> bool {
         self.ann.text.is_some()
             || self.parts.is_some()
+            || self.delivery.is_some()
             || self.rename.is_some()
             || self.pending.is_some()
             || self.help
@@ -27,6 +29,7 @@ impl Editor {
     }
     pub fn switch(&mut self, mode: Tool) {
         if mode != self.mode {
+            self.nodes = Default::default();
             self.ann.draft = None
         }
         if matches!(mode, Tool::Mark(_)) {
@@ -162,7 +165,8 @@ impl Editor {
             }
         }
         let r = rect(x - 116., 10., 98., 36.);
-        let res = click(ui, r, "png").on_hover_text("导出原尺寸可见图层  Ctrl+E");
+        let res =
+            click(ui, r, "png").on_hover_text("导出当前画布、分组 PNG 或飞书拆分说明  Ctrl+E");
         bg(
             &p,
             r,
@@ -178,7 +182,7 @@ impl Editor {
             &p,
             x - 75.,
             28.,
-            if self.export_rx.is_some() {
+            if matches!(self.delivery, Some(crate::delivery::Panel::Busy(_))) {
                 "导出中"
             } else {
                 "导出"
@@ -236,7 +240,20 @@ impl Editor {
             self.start_transform();
             ui.ctx().request_repaint()
         }
-        divider(&p, 245., y - 11., 22.);
+        if self
+            .icons
+            .button(
+                ui,
+                rect(240., y - 17., 34., 34.),
+                "nodes",
+                "贝塞尔节点  D    双击彩线进入，拖动方点或圆柄",
+                self.mode == Tool::Nodes,
+            )
+            .clicked()
+        {
+            self.start_nodes(None);
+        }
+        divider(&p, 283., y - 11., 22.);
         for (i, (icon, tip, k)) in [
             ("box", "矩形  R    Shift 正方形", Kind::Box),
             ("oval", "椭圆  O    Shift 正圆", Kind::Oval),
@@ -257,7 +274,7 @@ impl Editor {
         .into_iter()
         .enumerate()
         {
-            let x = 256.
+            let x = 294.
                 + 38. * i as f32
                 + if i >= 5 { 10. } else { 0. }
                 + if i >= 9 { 10. } else { 0. };
@@ -279,7 +296,7 @@ impl Editor {
             }
         }
         let pin = self.picked();
-        if pin.is_some() && r.width() > 940. {
+        if pin.is_some() && r.width() > 975. {
             self.shade_button(ui, r.right() - 236., y);
             if self
                 .icons
@@ -307,11 +324,15 @@ impl Editor {
             {
                 self.unpin()
             }
-        } else if r.width() > 910. {
+        } else if r.width() > 955. {
             txt(
                 &p,
                 pos2(r.right() - 18., y),
-                "Alt 点选图层     ·     空格平移",
+                if self.mode == Tool::Nodes {
+                    "Alt 单侧调节     ·     空格平移"
+                } else {
+                    "Alt 点选图层     ·     空格平移"
+                },
                 13.,
                 SUB,
                 Align2::RIGHT_CENTER,
@@ -323,11 +344,15 @@ impl Editor {
         let (name, hint) = match self.mode {
             Tool::Pick => (
                 "选择",
-                "单击定位图层     ·     Shift 切换重叠线     ·     双击文字编辑",
+                "单击选层     ·     双击编辑节点或文字     ·     Shift 切换重叠线",
             ),
             Tool::Pan => (
                 "平移",
                 "拖动画布平移     ·     滚轮缩放     ·     F 查看全图",
+            ),
+            Tool::Nodes => (
+                "节点",
+                "双击加点    ·    Delete 删点    ·    Alt 单侧调节    ·    Esc 退出",
             ),
             Tool::New => ("新分件", "每笔一层，靠近起点闭合"),
             Tool::Pen => ("修线", "续画选中图层"),
@@ -348,6 +373,24 @@ impl Editor {
         };
         label(&p, 19., y, name, 14., ACC);
         divider(&p, 80., y - 9., 18.);
+        if self.mode == Tool::Nodes {
+            let mut x = 96.;
+            if let Some(l) = self.h.doc.selected() {
+                p.circle_filled(pos2(100., y), 5., color(l.color));
+                label(&p, 115., y, &short(&l.name, 16), 14., INK);
+                x = 325.;
+            }
+            let hint = match self.h.doc.selected() {
+                Some(l) if l.locked => "图层已锁定",
+                Some(l) if !l.visible || !self.show_lines => "彩线已隐藏",
+                Some(l) if l.mark != layerink::markup::Mark::Stroke || l.lines.is_empty() => {
+                    "请选择有线条的彩线图层"
+                }
+                _ => hint,
+            };
+            label(&p, x, y, hint, 13., SUB);
+            return;
+        }
         if matches!(self.mode, Tool::Pick | Tool::Pan) {
             let mut x = 96.;
             if let Some(id) = pin
@@ -580,7 +623,18 @@ impl Editor {
         let count = self.h.doc.layers.len();
         let pill = rect(x + 62., y + 16., 44., 22.);
         bg(&p, pill, HOVER, 8);
-        center(&p, pill, &count.to_string(), 13., SUB);
+        if self.selection.extra.is_empty() {
+            center(&p, pill, &count.to_string(), 13., SUB);
+        } else {
+            bg(&p, pill, TINT, 8);
+            center(
+                &p,
+                pill,
+                &format!("选 {}", self.selection.extra.len() + 1),
+                13.,
+                ACC,
+            );
+        }
         if count > 0
             && self
                 .icons
@@ -622,13 +676,7 @@ impl Editor {
             }
         }
         match cmd {
-            1 => {
-                if self.hidden.is_empty() {
-                    self.hidden = self.h.doc.layers.iter().map(|l| l.group.clone()).collect()
-                } else {
-                    self.hidden.clear()
-                }
-            }
+            1 => tree::toggle_all(&mut self.hidden, &self.h.doc.layers),
             2 => {
                 let old = self.h.doc.clone();
                 let on = !old.layers.iter().all(|l| l.visible);
@@ -645,360 +693,142 @@ impl Editor {
         if count == 0 {
             self.empty_parts(ui, rect(x + 14., y + 55., w - 28., r.height() - 153.));
         } else {
+            self.contour_buttons(ui, rect(x + 14., y + 94., w - 28., 34.));
             self.layer_rows(ui, r);
         }
         self.layer_footer(ui, r);
     }
     fn layer_rows(&mut self, ui: &mut Ui, r: Rect) {
-        let (x, y, w, right) = (r.left(), r.top(), r.width(), r.right());
-        let p = ui.painter().clone();
-        let sr = rect(x + 14., y + 53., w - 28., 33.);
-        bg(&p, sr, HOVER, 9);
-        self.icons
-            .draw(&p, "search", pos2(x + 31., y + 69.), 17., SUB);
-        ui.put(
-            rect(x + 47., y + 59., w - 93., 23.),
-            TextEdit::singleline(&mut self.filter)
-                .hint_text("搜索部件或分组")
-                .frame(false)
-                .font(FontId::proportional(15.)),
-        );
-        if !self.filter.is_empty()
-            && self
-                .icons
-                .button(
-                    ui,
-                    rect(right - 42., y + 56., 27., 27.),
-                    "cross",
-                    "清除搜索",
-                    false,
-                )
-                .clicked()
-        {
-            self.filter.clear()
+        use tree::{Action, Mode, Tree};
+        let (x, y, w) = (r.left(), r.top(), r.width());
+        let search = rect(x + 14., y + 53., w - 28., 33.);
+        if tree::search(ui, &self.icons, search, &mut self.filter) {
+            self.reveal = true;
         }
-        let view = rect(x + 7., y + 97., w - 14., r.height() - 194.);
-        let f = self.filter.trim().to_lowercase();
-        let mut rows = vec![];
-        let mut start = 0;
-        let ls = &self.h.doc.layers;
-        while start < ls.len() {
-            let g = &ls[start].group;
-            let end = (start + 1..ls.len())
-                .find(|&k| ls[k].group != *g)
-                .unwrap_or(ls.len());
-            let items: Vec<usize> = (start..end)
-                .filter(|&i| {
-                    f.is_empty()
-                        || g.to_lowercase().contains(&f)
-                        || ls[i].name.to_lowercase().contains(&f)
-                })
-                .collect();
-            if !items.is_empty() {
-                rows.push((start, Some(end)));
-                if !self.hidden.contains(g) || !f.is_empty() {
-                    rows.extend(items.into_iter().map(|i| (i, None)))
+        let view = rect(x + 7., y + 138., w - 14., r.height() - 235.);
+        let tree = Tree {
+            icons: &self.icons,
+            layers: &self.h.doc.layers,
+            hidden: &self.hidden,
+            query: &self.filter,
+            active: self.h.doc.active,
+            reveal: std::mem::take(&mut self.reveal),
+            mode: Mode::Edit {
+                pinned: self.selection.pinned,
+                extra: &self.selection.extra,
+                nodes: self.mode == Tool::Nodes,
+            },
+        };
+        let out = tree.show(ui, view);
+        self.selection.row = out.active_rect;
+        let Some(action) = out.action else { return };
+        match action {
+            Action::Visibility(range) => {
+                let prev = self.h.doc.clone();
+                let sl = &mut self.h.doc.layers[range];
+                let val = !sl.iter().any(|l| l.visible);
+                for l in sl {
+                    l.visible = val;
+                }
+                self.solo = None;
+                self.show_lines = true;
+                self.changed(prev);
+            }
+            Action::Fold(i) => tree::toggle(&mut self.hidden, &self.h.doc.layers[i].group),
+            Action::Pin(id, mods) => self.pick_row(id, mods),
+            Action::Rename(id) => self.edit_name(id),
+            Action::RenameGroup(i) => {
+                let l = &self.h.doc.layers[i];
+                // Undo the toggle from the first click of the double-click.
+                tree::toggle(&mut self.hidden, &l.group);
+                self.edit_folder(l.id);
+            }
+            Action::Drop { from, slot, target } => {
+                if self.h.doc.get(from).is_ok() {
+                    if from != self.h.doc.active && !self.selection.extra.contains(&from) {
+                        self.pin(from, false);
+                    }
+                    self.move_rows(slot, target);
                 }
             }
-            start = end;
-        }
-        if rows.is_empty() {
-            center(&p, view, "未找到部件", 14., SUB)
-        }
-        let mut action = None;
-        let mut remove_id = None;
-        let active = self.h.doc.active;
-        let scroll_y = self
-            .reveal
-            .then(|| {
-                rows.iter()
-                    .position(|(i, e)| e.is_none() && ls[*i].id == active)
-            })
-            .flatten()
-            .map(|n| (n as f32 * 35. - view.height() * 0.4).max(0.));
-        self.reveal = false;
-        self.selection.row = None;
-        ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let mut scroll = ScrollArea::vertical()
-                .id_salt("layers")
-                .auto_shrink([false, false]);
-            if let Some(offset) = scroll_y {
-                scroll = scroll.vertical_scroll_offset(offset)
-            }
-            scroll.show_rows(ui, 35., rows.len(), |ui, range| {
-                for k in range {
-                    let (i, end) = rows[k];
-                    let l = &ls[i];
-                    let (row, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::hover());
-                    let m = row.center().y;
-                    let a = row.left();
-                    let b = row.right() - 3.;
-                    let selected = end.is_none() && l.id == active;
-                    let row_box = rect(a + 1., row.top() + 1., b - a - 2., 33.);
-                    let pal = ui.painter();
-                    if selected {
-                        if view.contains(row_box.center()) {
-                            self.selection.row = Some(row_box);
-                        }
-                        bg(pal, row_box, TINT, 7);
-                        if self.selection.pinned == Some(l.id) {
-                            bg(pal, rect(row_box.left() + 1., m - 9., 3., 18.), ACC, 2);
-                            pal.rect_stroke(
-                                row_box,
-                                7,
-                                Stroke::new(1.0_f32, Color32::from_rgb(207, 199, 253)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                    } else if ui.rect_contains_pointer(row_box) {
-                        bg(pal, row_box, HOVER, 7)
-                    }
-                    let vis = end.map_or(l.visible, |e| ls[i..e].iter().any(|x| x.visible));
-                    let eye = click(ui, rect(a + 2., m - 15., 31., 30.), ("eye", k))
-                        .on_hover_text("显示 / 隐藏   Alt 点击独显");
-                    self.icons.draw(
-                        pal,
-                        if vis { "eye" } else { "hide" },
-                        pos2(a + 17., m),
-                        17.,
-                        if eye.hovered() || selected {
-                            ACC
-                        } else if vis {
-                            SUB
-                        } else {
-                            Color32::from_gray(177)
-                        },
-                    );
-                    if eye.clicked() {
-                        action = Some((
-                            i,
-                            end,
-                            if ui.input(|i| i.modifiers.alt) && end.is_none() {
-                                6
-                            } else {
-                                1
-                            },
-                        ))
-                    }
-                    if let Some(e) = end {
-                        let res = click(ui, rect(a + 34., m - 16., b - a - 35., 32.), ("group", i));
-                        self.icons.draw(
-                            pal,
-                            if self.hidden.contains(&l.group) && f.is_empty() {
-                                "right"
-                            } else {
-                                "down"
-                            },
-                            pos2(a + 45., m),
-                            15.,
-                            SUB,
-                        );
-                        label(
-                            pal,
-                            a + 61.,
-                            m,
-                            &short(&l.group, ((w - 125.) / 14.) as usize),
-                            14.,
-                            if ls[i..e].iter().any(|l| l.id == active) {
-                                ACC
-                            } else {
-                                INK
-                            },
-                        );
-                        txt(
-                            pal,
-                            pos2(b - 13., m),
-                            &(e - i).to_string(),
-                            12.,
-                            SUB,
-                            Align2::RIGHT_CENTER,
-                        );
-                        if res.clicked() {
-                            action = Some((i, end, 2))
-                        }
-                    } else {
-                        let res = click(
-                            ui,
-                            rect(a + 35., m - 16., b - a - 68., 32.),
-                            ("layer", l.id),
-                        );
-                        let col = color(l.color);
-                        let sw = rect(a + 45., m - 8., 18., 16.);
-                        if l.lines.is_empty() {
-                            pal.rect_stroke(sw, 4, Stroke::new(1.4_f32, col), StrokeKind::Inside);
-                        } else {
-                            bg(pal, sw, col, 4);
-                            pal.rect_stroke(
-                                sw,
-                                4,
-                                Stroke::new(1.0_f32, Color32::from_black_alpha(20)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        label(
-                            pal,
-                            a + 75.,
-                            m,
-                            &short(&l.name, ((w - 130.) / 14.) as usize),
-                            14.,
-                            if selected {
-                                ACC
-                            } else if l.visible {
-                                INK
-                            } else {
-                                SUB
-                            },
-                        );
-                        if res.double_clicked() {
-                            action = Some((i, None, 4))
-                        } else if res.clicked() {
-                            action = Some((i, None, 3))
-                        }
-                        let lock = click(ui, rect(b - 31., m - 15., 29., 30.), ("lock", l.id));
-                        if l.locked || ui.rect_contains_pointer(row_box) {
-                            self.icons.draw(
-                                pal,
-                                if l.locked { "lock" } else { "unlock" },
-                                pos2(b - 16., m),
-                                15.,
-                                if lock.hovered() { ACC } else { SUB },
-                            )
-                        }
-                        // Bind the menu to a stable layer ID, even if this is not the selected row.
-                        let target = res.union(eye).union(lock.clone());
-                        if target.enabled() {
-                            Popup::context_menu(&target)
-                                .frame(crate::dialogs::surface(8, 14))
-                                .show(|ui| {
-                                    ui.set_width(222.);
-                                    ui.spacing_mut().item_spacing = vec2(0., 3.);
-                                    let title = crate::dialogs::row(ui, 34.);
-                                    ui.painter().circle(
-                                        title.left_center() + vec2(17., 0.),
-                                        6.5,
-                                        color(l.color),
-                                        Stroke::new(1.0_f32, Color32::from_black_alpha(20)),
-                                    );
-                                    label(
-                                        ui.painter(),
-                                        title.left() + 35.,
-                                        title.center().y,
-                                        &short(&l.name, 11),
-                                        15.,
-                                        INK,
-                                    );
-                                    ui.interact(
-                                        title,
-                                        ui.id().with("menu-layer-title"),
-                                        Sense::hover(),
-                                    )
-                                    .on_hover_text(&l.name);
-                                    ui.separator();
-                                    let (b, _) =
-                                        ui.allocate_exact_size(vec2(222., 40.), Sense::hover());
-                                    let id = Id::new(("remove-layer", l.id));
-                                    let btn = ui.interact(
-                                        b,
-                                        id,
-                                        if l.locked {
-                                            Sense::hover()
-                                        } else {
-                                            Sense::click()
-                                        },
-                                    );
-                                    let ink = if l.locked {
-                                        SUB
-                                    } else {
-                                        Color32::from_rgb(207, 49, 70)
-                                    };
-                                    if btn.hovered() && !l.locked {
-                                        bg(ui.painter(), b, Color32::from_rgb(255, 235, 239), 6);
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    self.icons.draw(
-                                        ui.painter(),
-                                        if l.locked { "lock" } else { "delete" },
-                                        pos2(b.left() + 16., b.center().y),
-                                        17.,
-                                        ink,
-                                    );
-                                    label(
-                                        ui.painter(),
-                                        b.left() + 32.,
-                                        b.center().y,
-                                        "删除图层",
-                                        16.,
-                                        ink,
-                                    );
-                                    txt(
-                                        ui.painter(),
-                                        pos2(b.right() - 9., b.center().y),
-                                        if l.locked { "已锁定" } else { "Delete" },
-                                        14.,
-                                        SUB,
-                                        Align2::RIGHT_CENTER,
-                                    );
-                                    let del = ui
-                                        .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
-                                    if !l.locked && (btn.clicked() || del) {
-                                        remove_id = Some(l.id);
-                                        ui.close();
-                                    }
-                                });
-                        }
-                        if lock.on_hover_text("锁定 / 解锁").clicked() {
-                            action = Some((i, None, 5))
-                        }
-                    }
-                }
-            });
-        });
-        if let Some(id) = remove_id {
-            self.delete_layer(id)
-        } else if let Some((i, e, op)) = action {
-            let id = self.h.doc.layers[i].id;
-            match op {
-                1 => {
-                    let prev = self.h.doc.clone();
-                    let sl = &mut self.h.doc.layers[i..e.unwrap_or(i + 1)];
-                    let val = !sl.iter().any(|l| l.visible);
-                    for l in sl {
-                        l.visible = val
-                    }
-                    self.solo = None;
-                    self.show_lines = true;
-                    self.changed(prev)
-                }
-                2 => {
-                    let g = self.h.doc.layers[i].group.clone();
-                    if !self.hidden.remove(&g) {
-                        self.hidden.insert(g);
-                    }
-                }
-                3 => self.pin(id, false),
-                4 => {
-                    self.filter.clear();
-                    self.focus(id)
-                }
-                5 => {
-                    let prev = self.h.doc.clone();
-                    self.h.doc.layers[i].locked ^= true;
-                    self.changed(prev)
-                }
-                _ => {
-                    self.solo = if self.solo == Some(id) {
-                        None
-                    } else {
-                        Some(id)
-                    };
-                    self.select(id);
-                    self.reveal = false
+            Action::Lock(id) => {
+                let prev = self.h.doc.clone();
+                if let Ok(l) = self.h.doc.edit(id) {
+                    l.locked ^= true;
+                    self.changed(prev);
                 }
             }
+            Action::Solo(id) => {
+                self.solo = if self.solo == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                self.select(id);
+                self.reveal = false;
+            }
+            Action::Remove(id) => self.delete_layer(id),
+            Action::Toggle(_) => unreachable!(),
         }
     }
+    fn folder_menu(&mut self, ui: &mut Ui, r: Rect) {
+        let button = crate::dialogs::action(
+            ui,
+            "move-to-folder",
+            r,
+            "移至文件夹",
+            crate::dialogs::Tone::Secondary,
+            true,
+        );
+        let mut dest = None;
+        Popup::from_toggle_button_response(&button)
+            .width(208.)
+            .frame(crate::dialogs::surface(7, 12))
+            .show(|ui| {
+                ui.set_width(194.);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ScrollArea::vertical()
+                    .id_salt("move-folders")
+                    .max_height(252.)
+                    .show(ui, |ui| {
+                        let mut first = 0;
+                        for run in self.h.doc.layers.chunk_by(|a, b| a.group == b.group) {
+                            let row = crate::dialogs::row(ui, 34.);
+                            let res = ui
+                                .interact(row, Id::new(("move-folder", run[0].id)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(&run[0].group);
+                            if res.hovered() {
+                                bg(ui.painter(), row, TINT, 6);
+                            }
+                            self.icons.draw(
+                                ui.painter(),
+                                "folder",
+                                row.left_center() + vec2(16., 0.),
+                                16.,
+                                SUB,
+                            );
+                            label(
+                                ui.painter(),
+                                row.left() + 32.,
+                                row.center().y,
+                                &short(&run[0].group, 10),
+                                14.,
+                                INK,
+                            );
+                            if res.clicked() {
+                                dest = Some(first);
+                                ui.close();
+                            }
+                            first += run.len();
+                        }
+                    });
+            });
+        if let Some(first) = dest {
+            self.move_rows(first, first);
+        }
+    }
+
     fn layer_footer(&mut self, ui: &mut Ui, r: Rect) {
         let (x, w, right) = (r.left(), r.width(), r.right());
         let p = ui.painter().clone();
@@ -1037,13 +867,14 @@ impl Editor {
             );
             return;
         }
+        self.folder_menu(ui, rect(right - 149., bottom - 88., 104., 30.));
         for (i, (ico, tip)) in [
             ("solo", "独显当前层  S"),
             ("pen", "重命名或移动到组  F2"),
             ("copy", "复制图层  Ctrl+J"),
-            ("up", "上移一层"),
-            ("down", "下移一层"),
-            ("delete", "删除所选图层  Delete"),
+            ("up", "上移所选图层，组首移入上一文件夹"),
+            ("down", "下移所选图层，组尾移入下一文件夹"),
+            ("delete", "删除当前图层  Delete"),
         ]
         .into_iter()
         .enumerate()
@@ -1064,25 +895,7 @@ impl Editor {
                     1 => self.edit_name(active),
                     2 => self.add(true),
                     5 => self.delete(),
-                    _ => {
-                        if let Some(from) = self.h.doc.index(active) {
-                            let to = if i == 3 {
-                                from.saturating_sub(1)
-                            } else {
-                                (from + 1).min(count - 1)
-                            };
-                            if from != to {
-                                let old = self.h.doc.clone();
-                                if old.layers[from].group == old.layers[to].group {
-                                    self.h.doc.layers.swap(from, to);
-                                    self.changed(old);
-                                    self.reveal = true
-                                } else {
-                                    self.note("跨组移动请按 F2 修改分组")
-                                }
-                            }
-                        }
-                    }
+                    _ => self.nudge_rows(i == 3),
                 }
             }
         }
@@ -1125,7 +938,7 @@ impl Editor {
         } else {
             "选择一个部件开始绘制".into()
         };
-        let compact = self.picked().is_some() && x <= 940. && self.transform.is_none();
+        let compact = self.picked().is_some() && x <= 975. && self.transform.is_none();
         if compact {
             self.shade_button(ui, x - 373., y);
         }
@@ -1204,7 +1017,7 @@ impl Editor {
                 ui.set_opacity(1.);
             }
             let transforming = self.transform.is_some();
-            let drawing=self.ann.draft.is_some() || self.drag.is_some() || self.selection.pending.is_some();
+            let drawing=self.nodes.dragging() || self.ann.draft.is_some() || self.drag.is_some() || self.selection.pending.is_some();
             ui.scope_builder(UiBuilder::new().max_rect(r),|ui|{
                 if transforming || drawing{
                     // Block stray clicks without changing the appearance of the surrounding panels.
